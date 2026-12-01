@@ -1,10 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useChatStore } from '@/stores/chat'
 import { useChat } from '@/composables/useChat'
 import { useContent } from '@/composables/useContent'
 import { useActivePage, type ActivePageSnapshot } from '@/composables/useActivePage'
+import {
+  bindTabPageSession,
+  cloneWindowTabSessionState,
+  createEmptyWindowTabSessionState,
+  deserializeWindowTabSessionState,
+  mergeWindowTabSessionState,
+  pruneStaleSessions,
+  removeSessionFromState,
+  removeTabFromState,
+  replaceTabInState,
+  resolveSessionForTab,
+  unbindTabPageSession,
+} from '@/lib/tabSessionMap'
 import { waitForStoreHydration } from '@/stores/plugins/chromeStorage'
 import type { ExtractedContent } from '@/lib/content/types'
 import type { ProviderId } from '@/types/provider'
@@ -27,7 +40,11 @@ const chatStore = useChatStore()
 
 // Keep vue-i18n locale in sync with the language setting
 useLocaleSync()
-const { sendMessage, stopStreaming, clearConversation, regenerate, isStreaming, messages } = useChat()
+const { sendMessage, stopStreaming, clearConversation, regenerate, isStreaming, messages } = useChat({
+  onSessionActivated: (sessionId) => {
+    bindCurrentTabSession(sessionId)
+  },
+})
 const {
   extractCurrentTab,
   extractCurrentTabText,
@@ -50,18 +67,13 @@ const SETTINGS_STORAGE_KEY = 'orangesidebar_settings'
 const PANEL_SESSION_CONTEXT_PREFIX = 'orangesidebar_panel_context_'
 let handledPendingActionId: string | null = null
 let isPanelContextReady = false
+let tabSessionState = createEmptyWindowTabSessionState()
 
 interface PendingSidePanelAction {
   id?: string
   type?: string
   tabId?: number
   createdAt?: number
-}
-
-interface PanelSessionContext {
-  tabId: number | null
-  pageKey: string | null
-  sessionId: string | null
 }
 
 const sortedSessions = computed(() => chatStore.sortedSessions)
@@ -301,11 +313,13 @@ async function handleSend(content: string, images?: string[], selectedTabs?: Sel
   let llmContent = undefined
   
   if (selectedTabs && selectedTabs.length > 0) {
+    const generation = getPageGeneration()
     let combinedContent = ''
     let tabsToProcess: { id?: number; title: string }[] = []
 
     if (selectedTabs[0].type === 'all') {
       const allTabs = await chrome.tabs.query({ currentWindow: true })
+      if (getPageGeneration() !== generation) return
       tabsToProcess = allTabs.map(t2 => ({ id: t2.id, title: t2.title || t('common.untitled') }))
     } else {
       tabsToProcess = selectedTabs.map(t2 => ({ id: t2.tabId, title: t2.tabTitle || t('common.untitled') }))
@@ -335,29 +349,35 @@ async function handleSend(content: string, images?: string[], selectedTabs?: Sel
       }
     }
 
+    if (getPageGeneration() !== generation) return
+
     if (combinedContent) {
       llmContent = `${content}\n\n${t('sidepanel.contextFromTabs', { n: tabsToProcess.length })}\n${combinedContent}`
       const displayContent = `${content} ${t('sidepanel.contextBadge', { n: tabsToProcess.length })}`
       
       // Send the message with full context
-      await sendMessage(displayContent, images, llmContent)
+      const sent = await sendMessage(displayContent, images, llmContent)
       
       // Cleanup: Find that user message and clear its voluminous llmContent 
       // so subsequent turns don't carry the dead weight.
-      // Note: messages is computed from chatStore.currentMessages
-      const lastUserMsg = [...messages.value].reverse().find(m => m.role === 'user')
-      if (lastUserMsg && lastUserMsg.llmContent) {
-        const { useChatStore } = await import('@/stores/chat')
-        const chatStore = useChatStore()
-        chatStore.updateMessage(lastUserMsg.id, {
-          llmContent: `${content}\n\n${t('sidepanel.tabContextUsedOnce')}`
-        })
+      if (sent) {
+        const sentSession = chatStore.getSession(sent.sessionId)
+        const targetUserMsg = sentSession?.messages.find((m) => m.id === sent.userMessageId)
+        if (targetUserMsg?.llmContent) {
+          chatStore.updateMessage(
+            sent.userMessageId,
+            {
+              llmContent: `${content}\n\n${t('sidepanel.tabContextUsedOnce')}`,
+            },
+            sent.sessionId
+          )
+        }
       }
       return
     }
   }
 
-  sendMessage(content, images)
+  void sendMessage(content, images)
 }
 
 function handleStop() {
@@ -373,22 +393,25 @@ function handleRegenerate(messageId: string) {
 }
 
 function handleClearConversation() {
+  if (chatStore.isStreaming) {
+    stopStreaming()
+  }
   clearConversation()
 }
 
 function handleSelectSession(sessionId: string) {
-  if (chatStore.isStreaming) {
-    stopStreaming()
-  }
   chatStore.selectSession(sessionId)
+  bindCurrentTabSession(sessionId)
   historyOpen.value = false
 }
 
 function handleDeleteSession(sessionId: string) {
-  if (chatStore.currentSessionId === sessionId && chatStore.isStreaming) {
-    stopStreaming()
+  if (chatStore.isSessionStreaming(sessionId)) {
+    stopStreaming(sessionId)
   }
+  removeSessionFromState(tabSessionState, sessionId)
   chatStore.deleteSession(sessionId)
+  persistTabSessionState()
 }
 
 function handleNewChat() {
@@ -396,14 +419,11 @@ function handleNewChat() {
     stopStreaming()
   }
   chatStore.clearActiveSession()
+  unbindCurrentTabSession()
   historyOpen.value = false
 }
 
-function handlePageSwitch() {
-  if (chatStore.isStreaming) {
-    stopStreaming()
-  }
-  chatStore.clearActiveSession()
+function handlePageSwitch(next: ActivePageSnapshot) {
   historyOpen.value = false
   shareOpen.value = false
   actionNotice.value = null
@@ -411,47 +431,85 @@ function handlePageSwitch() {
     window.clearTimeout(actionNoticeTimer)
     actionNoticeTimer = null
   }
+  syncActiveSessionForSnapshot(next)
 }
 
-const { activeTabId, activePageKey, getSnapshot, getPageGeneration } = useActivePage({
-  onPageChange: () => {
-    handlePageSwitch()
+const { getSnapshot, getPageGeneration } = useActivePage({
+  onPageChange: (next) => {
+    handlePageSwitch(next)
+  },
+  onPageKeyResolved: (snapshot) => {
+    syncActiveSessionForSnapshot(snapshot)
+  },
+  onTabRemoved: (tabId) => {
+    removeTabFromState(tabSessionState, tabId)
+    persistTabSessionState()
+  },
+  onTabReplaced: (addedTabId, removedTabId) => {
+    replaceTabInState(tabSessionState, addedTabId, removedTabId)
+    persistTabSessionState()
   },
   onReady: (initial) => {
     void initPanelSessionContext(initial)
   },
 })
 
-function persistPanelSessionContext(snapshot: ActivePageSnapshot, sessionId: string | null) {
-  if (snapshot.windowId === null || typeof chrome === 'undefined' || !chrome.storage?.session) {
+function persistTabSessionState(windowIdOverride?: number | null) {
+  const targetWindowId = windowIdOverride ?? getSnapshot().windowId
+  if (!isPanelContextReady || targetWindowId === null || typeof chrome === 'undefined' || !chrome.storage?.session) {
     return
   }
 
-  const key = `${PANEL_SESSION_CONTEXT_PREFIX}${snapshot.windowId}`
-  const context: PanelSessionContext = {
-    tabId: snapshot.tabId,
-    pageKey: snapshot.pageKey,
-    sessionId,
-  }
+  const key = `${PANEL_SESSION_CONTEXT_PREFIX}${targetWindowId}`
+  const payload = cloneWindowTabSessionState(tabSessionState)
 
-  void chrome.storage.session.set({ [key]: context }).catch((error) => {
+  void chrome.storage.session.set({ [key]: payload }).catch((error) => {
     console.warn('[sidepanel] Failed to persist panel session context:', error)
   })
+}
+
+function bindCurrentTabSession(sessionId: string) {
+  const snapshot = getSnapshot()
+  if (snapshot.tabId === null) return
+  bindTabPageSession(tabSessionState, snapshot.tabId, snapshot.pageKey, sessionId)
+  persistTabSessionState(snapshot.windowId)
+}
+
+function unbindCurrentTabSession() {
+  const snapshot = getSnapshot()
+  if (snapshot.tabId === null) return
+  unbindTabPageSession(tabSessionState, snapshot.tabId, snapshot.pageKey)
+  persistTabSessionState(snapshot.windowId)
+}
+
+function syncActiveSessionForSnapshot(snapshot: ActivePageSnapshot) {
+  if (snapshot.tabId === null) {
+    chatStore.clearActiveSession()
+    return
+  }
+
+  const savedSessionId = resolveSessionForTab(tabSessionState, snapshot.tabId, snapshot.pageKey)
+  if (savedSessionId && chatStore.getSession(savedSessionId)) {
+    if (chatStore.currentSessionId !== savedSessionId) {
+      chatStore.selectSession(savedSessionId)
+    }
+  } else {
+    if (savedSessionId) {
+      removeSessionFromState(tabSessionState, savedSessionId)
+    }
+    chatStore.clearActiveSession()
+  }
+
+  persistTabSessionState(snapshot.windowId)
 }
 
 async function initPanelSessionContext(initial: ActivePageSnapshot) {
   try {
     if (
       initial.windowId === null ||
-      initial.tabId === null ||
-      !initial.pageKey ||
       typeof chrome === 'undefined' ||
       !chrome.storage?.session
     ) {
-      return
-    }
-
-    if (handledPendingActionId !== null || chatStore.currentSessionId !== null) {
       return
     }
 
@@ -460,7 +518,14 @@ async function initPanelSessionContext(initial: ActivePageSnapshot) {
     const [sessionResult, pendingResult] = await Promise.all([
       chrome.storage.session.get(key),
       chrome.storage.local.get(PENDING_SIDE_PANEL_ACTION_KEY),
+      waitForStoreHydration('chat'),
     ])
+
+    const hydrated = deserializeWindowTabSessionState(sessionResult[key])
+    tabSessionState = mergeWindowTabSessionState(hydrated, tabSessionState)
+
+    const validSessionIds = new Set(chatStore.sessions.map((session) => session.id))
+    pruneStaleSessions(tabSessionState, validSessionIds)
 
     if (
       pendingResult[PENDING_SIDE_PANEL_ACTION_KEY] ||
@@ -471,37 +536,14 @@ async function initPanelSessionContext(initial: ActivePageSnapshot) {
       return
     }
 
-    const saved = sessionResult[key] as PanelSessionContext | undefined
-    if (
-      saved?.sessionId &&
-      saved.tabId === initial.tabId &&
-      saved.pageKey === initial.pageKey
-    ) {
-      await waitForStoreHydration('chat')
-      if (
-        handledPendingActionId !== null ||
-        getPageGeneration() !== startGeneration ||
-        chatStore.currentSessionId !== null
-      ) {
-        return
-      }
-      chatStore.selectSession(saved.sessionId)
-    }
+    syncActiveSessionForSnapshot(initial)
   } catch (error) {
     console.warn('[sidepanel] Failed to restore panel session context:', error)
   } finally {
     isPanelContextReady = true
-    persistPanelSessionContext(getSnapshot(), chatStore.currentSessionId)
+    persistTabSessionState(initial.windowId)
   }
 }
-
-watch(
-  [() => chatStore.currentSessionId, activeTabId, activePageKey],
-  ([sessionId]) => {
-    if (!isPanelContextReady) return
-    persistPanelSessionContext(getSnapshot(), sessionId)
-  }
-)
 
 function handleToggleHistory() {
   historyOpen.value = !historyOpen.value
@@ -533,6 +575,7 @@ async function consumePendingSidePanelAction(action: PendingSidePanelAction | nu
   }
 
   chatStore.clearActiveSession()
+  unbindCurrentTabSession()
   await handleSummary()
 }
 

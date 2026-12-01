@@ -15,6 +15,7 @@ import type { ProviderId } from '@/types/provider'
 export interface UseChatOptions {
   modelId?: string
   sessionId?: string
+  onSessionActivated?: (sessionId: string) => void
 }
 
 export function useChat(options: UseChatOptions = {}) {
@@ -22,12 +23,12 @@ export function useChat(options: UseChatOptions = {}) {
   const settingsStore = useSettingsStore()
 
   // Local state
-  const isLoading = ref(false)
   const error = ref<string | null>(null)
   // Computed
   const modelId = computed(() => options.modelId || settingsStore.defaultModel)
   const modelProviderId = computed(() => settingsStore.defaultModelProviderId)
   const isStreaming = computed(() => chatStore.isStreaming)
+  const isLoading = isStreaming
   const messages = computed(() => chatStore.currentMessages)
 
   /**
@@ -150,8 +151,9 @@ export function useChat(options: UseChatOptions = {}) {
     return { mediaType, data }
   }
 
-  function buildApiMessages(excludeMessageId: string): ChatMessage[] {
-    return messages.value
+  function buildApiMessages(sessionId: string, excludeMessageId: string): ChatMessage[] {
+    const sessionMessages = chatStore.getSession(sessionId)?.messages || []
+    return sessionMessages
       .filter((m) => m.id !== excludeMessageId)
       .map((m) => {
         const text = m.llmContent || m.content
@@ -191,33 +193,38 @@ export function useChat(options: UseChatOptions = {}) {
       })
   }
 
-  async function streamAssistantResponse(assistantMessageId: string): Promise<void> {
+  async function streamAssistantResponse(
+    sessionId: string,
+    assistantMessageId: string,
+    targetModelId: string,
+    targetProviderId?: ProviderId | null
+  ): Promise<void> {
     // Get provider for the model
-    const selectedProviderId = chatStore.currentSession?.modelProviderId ?? modelProviderId.value
-    const provider = resolveProviderForModel(modelId.value, selectedProviderId)
+    const selectedProviderId = targetProviderId ?? modelProviderId.value
+    const provider = resolveProviderForModel(targetModelId, selectedProviderId)
 
     if (!provider) {
-      const disabledProvider = getDisabledProviderForModel(modelId.value, selectedProviderId)
-      error.value = disabledProvider
+      const disabledProvider = getDisabledProviderForModel(targetModelId, selectedProviderId)
+      const errMsg = disabledProvider
         ? t('errors.providerDisabled', { name: settingsStore.getProviderName(disabledProvider) })
-        : t('errors.noProviderForModel', { model: modelId.value })
-      chatStore.updateMessage(assistantMessageId, { error: error.value })
+        : t('errors.noProviderForModel', { model: targetModelId })
+      error.value = errMsg
+      chatStore.updateMessage(assistantMessageId, { error: errMsg }, sessionId)
       return
     }
 
     if (!provider.isConfigured()) {
-      error.value = t('errors.providerNotConfigured', { name: provider.providerName })
-      chatStore.updateMessage(assistantMessageId, { error: error.value })
+      const errMsg = t('errors.providerNotConfigured', { name: provider.providerName })
+      error.value = errMsg
+      chatStore.updateMessage(assistantMessageId, { error: errMsg }, sessionId)
       return
     }
 
-    const apiMessages = buildApiMessages(assistantMessageId)
+    const apiMessages = buildApiMessages(sessionId, assistantMessageId)
 
     // Create abort controller
     const abortController = new AbortController()
-    chatStore.setAbortController(abortController)
-    chatStore.setStreaming(true)
-    isLoading.value = true
+    chatStore.startSessionStream(sessionId, abortController)
 
     try {
       // Get system prompt
@@ -225,7 +232,7 @@ export function useChat(options: UseChatOptions = {}) {
 
       // Stream response
       const stream = provider.chatStream({
-        model: modelId.value,
+        model: targetModelId,
         messages: apiMessages,
         systemPrompt,
         temperature: settingsStore.modelParameters.temperature,
@@ -239,15 +246,14 @@ export function useChat(options: UseChatOptions = {}) {
       })
 
       for await (const chunk of stream) {
-        // Check if streaming was aborted or superseded by a newer stream
+        // Check if streaming was aborted or superseded by a newer stream for this session
         if (
-          !chatStore.isStreaming ||
-          abortController.signal.aborted ||
-          chatStore.abortController !== abortController
+          !chatStore.isSessionStreamActive(sessionId, abortController) ||
+          abortController.signal.aborted
         ) {
           break
         }
-        handleStreamChunk(chunk, assistantMessageId)
+        handleStreamChunk(sessionId, chunk, assistantMessageId)
       }
     } catch (err) {
       console.error('[useChat] Stream error:', err)
@@ -255,26 +261,22 @@ export function useChat(options: UseChatOptions = {}) {
         if (err instanceof Error) {
           if (err.name !== 'AbortError') {
             error.value = err.message
-            chatStore.updateMessage(assistantMessageId, { error: err.message })
+            chatStore.updateMessage(assistantMessageId, { error: err.message }, sessionId)
           }
         } else {
-          error.value = t('errors.unknownErrorOccurred')
-          chatStore.updateMessage(assistantMessageId, { error: t('errors.unknownErrorOccurred') })
+          const errMsg = t('errors.unknownErrorOccurred')
+          error.value = errMsg
+          chatStore.updateMessage(assistantMessageId, { error: errMsg }, sessionId)
         }
       }
     } finally {
-      // Only reset streaming state if this stream wasn't superseded by a newer stream
-      if (chatStore.abortController === abortController) {
-        isLoading.value = false
-        chatStore.setStreaming(false)
-        chatStore.setAbortController(null)
-      } else if (chatStore.abortController === null) {
-        isLoading.value = false
-      }
+      chatStore.finishSessionStream(sessionId, abortController)
 
-      const assistantMessage = messages.value.find((message) => message.id === assistantMessageId)
+      const assistantMessage = chatStore
+        .getSession(sessionId)
+        ?.messages.find((message) => message.id === assistantMessageId)
       if (assistantMessage?.thinking && !assistantMessage.thinkingFinishedAt) {
-        chatStore.updateMessage(assistantMessageId, { thinkingFinishedAt: Date.now() })
+        chatStore.updateMessage(assistantMessageId, { thinkingFinishedAt: Date.now() }, sessionId)
       }
     }
   }
@@ -289,42 +291,59 @@ export function useChat(options: UseChatOptions = {}) {
     content: string,
     images?: string[],
     llmContent?: string
-  ): Promise<void> {
+  ): Promise<{ sessionId: string; userMessageId: string } | null> {
     if (!content.trim() && (!images || images.length === 0)) {
-      return
+      return null
     }
 
     error.value = null
-    // Create session if needed
-    if (!chatStore.hasActiveSession) {
-      chatStore.createSession(modelId.value, undefined, modelProviderId.value)
+    const targetModelId = modelId.value
+    const targetProviderId = modelProviderId.value
+
+    // Create or reuse active session synchronously before any await
+    let targetSession = chatStore.currentSession
+    if (!targetSession) {
+      targetSession = chatStore.createSession(targetModelId, undefined, targetProviderId)
     } else {
-      chatStore.setCurrentSessionModel(modelId.value, modelProviderId.value)
+      chatStore.setCurrentSessionModel(targetModelId, targetProviderId, targetSession.id)
     }
+    const targetSessionId = targetSession.id
+
+    // Bind session to the active tab/page immediately so switching tabs mid-stream keeps it intact
+    options.onSessionActivated?.(targetSessionId)
 
     // Add user message (store display content and optionally llmContent)
-    chatStore.addMessage({
-      role: 'user',
-      content, // UI display content
-      llmContent: llmContent || undefined, // Full LLM content if different
-      images,
-    })
+    const userMessage = chatStore.addMessage(
+      {
+        role: 'user',
+        content, // UI display content
+        llmContent: llmContent || undefined, // Full LLM content if different
+        images,
+      },
+      targetSessionId
+    )
 
     // Create placeholder for assistant message
-    const assistantMessage = chatStore.addMessage({
-      role: 'assistant',
-      content: '',
-      thinking: '',
-    })
+    const assistantMessage = chatStore.addMessage(
+      {
+        role: 'assistant',
+        content: '',
+        thinking: '',
+      },
+      targetSessionId
+    )
 
-    await streamAssistantResponse(assistantMessage.id)
+    await streamAssistantResponse(targetSessionId, assistantMessage.id, targetModelId, targetProviderId)
+    return { sessionId: targetSessionId, userMessageId: userMessage.id }
   }
 
   /**
    * Handle stream chunk
    */
-  function handleStreamChunk(chunk: StreamChunk, messageId: string) {
-    const targetMessage = messages.value.find((message) => message.id === messageId)
+  function handleStreamChunk(sessionId: string, chunk: StreamChunk, messageId: string) {
+    const targetMessage = chatStore
+      .getSession(sessionId)
+      ?.messages.find((message) => message.id === messageId)
     const shouldFinishThinking =
       !!targetMessage?.thinking &&
       !!targetMessage.thinkingStartedAt &&
@@ -332,29 +351,33 @@ export function useChat(options: UseChatOptions = {}) {
       chunk.type !== 'thinking'
 
     if (shouldFinishThinking) {
-      chatStore.updateMessage(messageId, { thinkingFinishedAt: Date.now() })
+      chatStore.updateMessage(messageId, { thinkingFinishedAt: Date.now() }, sessionId)
     }
 
     switch (chunk.type) {
       case 'text':
-        chatStore.appendToMessage(messageId, chunk.content)
+        chatStore.appendToMessage(messageId, chunk.content, sessionId)
         break
       case 'thinking':
         if (!chunk.content) break
         if (!targetMessage) break
 
         if (!targetMessage.thinkingStartedAt) {
-          chatStore.updateMessage(messageId, {
-            thinkingStartedAt: Date.now(),
-            thinkingFinishedAt: undefined,
-          })
+          chatStore.updateMessage(
+            messageId,
+            {
+              thinkingStartedAt: Date.now(),
+              thinkingFinishedAt: undefined,
+            },
+            sessionId
+          )
         }
 
-        chatStore.appendThinkingToMessage(messageId, chunk.content)
+        chatStore.appendThinkingToMessage(messageId, chunk.content, sessionId)
         break
       case 'error':
         error.value = chunk.content
-        chatStore.updateMessage(messageId, { error: chunk.content })
+        chatStore.updateMessage(messageId, { error: chunk.content }, sessionId)
         break
       case 'done':
         // Stream completed
@@ -363,10 +386,10 @@ export function useChat(options: UseChatOptions = {}) {
   }
 
   /**
-   * Stop current streaming
+   * Stop streaming for the target (or current) session
    */
-  function stopStreaming() {
-    chatStore.stopStreaming()
+  function stopStreaming(sessionId?: string) {
+    chatStore.stopStreaming(sessionId)
   }
 
   /**
@@ -381,16 +404,21 @@ export function useChat(options: UseChatOptions = {}) {
    * Regenerate last response
    */
   async function regenerate(targetAssistantMessageId?: string) {
-    if (!chatStore.hasActiveSession) return
+    const targetSession = chatStore.currentSession
+    if (!targetSession) return
 
-    // Stop any ongoing stream before regenerating
-    if (chatStore.isStreaming) {
-      chatStore.stopStreaming()
+    const targetSessionId = targetSession.id
+    const targetModelId = modelId.value
+    const targetProviderId = modelProviderId.value
+
+    // Stop any ongoing stream for this session before regenerating
+    if (chatStore.isSessionStreaming(targetSessionId)) {
+      chatStore.stopStreaming(targetSessionId)
     }
 
     error.value = null
-    chatStore.setCurrentSessionModel(modelId.value, modelProviderId.value)
-    const snapshot = messages.value.slice()
+    chatStore.setCurrentSessionModel(targetModelId, targetProviderId, targetSessionId)
+    const snapshot = targetSession.messages.slice()
 
     // Resolve which assistant message to regenerate
     let assistantIndex = -1
@@ -415,16 +443,19 @@ export function useChat(options: UseChatOptions = {}) {
     const userMessageId = snapshot[userIndex].id
 
     // Truncate conversation to that user message (drops the selected assistant and any later messages)
-    chatStore.removeMessagesAfter(userMessageId)
+    chatStore.removeMessagesAfter(userMessageId, targetSessionId)
 
     // Create a new assistant placeholder and stream into it
-    const assistantMessage = chatStore.addMessage({
-      role: 'assistant',
-      content: '',
-      thinking: '',
-    })
+    const assistantMessage = chatStore.addMessage(
+      {
+        role: 'assistant',
+        content: '',
+        thinking: '',
+      },
+      targetSessionId
+    )
 
-    await streamAssistantResponse(assistantMessage.id)
+    await streamAssistantResponse(targetSessionId, assistantMessage.id, targetModelId, targetProviderId)
   }
 
   return {

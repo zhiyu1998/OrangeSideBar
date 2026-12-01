@@ -8,7 +8,7 @@ const STORAGE_PREFIX = 'orangesidebar_'
  * These are transient states that shouldn't survive a page reload
  */
 const EXCLUDED_KEYS: Record<string, string[]> = {
-  chat: ['currentSessionId', 'isStreaming', 'abortController'],
+  chat: ['currentSessionId', 'isStreaming', 'abortController', 'streamingSessions'],
   settings: ['isLoadingModels'],
 }
 

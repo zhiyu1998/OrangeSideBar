@@ -12,8 +12,8 @@ export const useChatStore = defineStore('chat', () => {
   // State
   const sessions = ref<ChatSession[]>([])
   const currentSessionId = ref<string | null>(null)
-  const isStreaming = ref(false)
-  const abortController = ref<AbortController | null>(null)
+  const streamingSessions = ref<Record<string, boolean>>({})
+  const streamControllers = new Map<string, AbortController>()
   const layoutMode = ref<LayoutMode>('single')
   const dualColumnState = ref<DualColumnState>({
     leftSessionId: null,
@@ -29,11 +29,30 @@ export const useChatStore = defineStore('chat', () => {
 
   const currentMessages = computed(() => currentSession.value?.messages || [])
 
+  const isStreaming = computed(() =>
+    currentSessionId.value !== null && !!streamingSessions.value[currentSessionId.value]
+  )
+
   const sortedSessions = computed(() =>
     [...sessions.value].sort((a, b) => b.updatedAt - a.updatedAt)
   )
 
   const hasActiveSession = computed(() => currentSession.value !== undefined)
+
+  function getSession(sessionId?: string | null): ChatSession | undefined {
+    const targetId = sessionId === undefined ? currentSessionId.value : sessionId
+    if (!targetId) return undefined
+    return sessions.value.find((s) => s.id === targetId)
+  }
+
+  function isSessionStreaming(sessionId?: string | null): boolean {
+    const targetId = sessionId === undefined ? currentSessionId.value : sessionId
+    return targetId !== null && !!streamingSessions.value[targetId]
+  }
+
+  function isSessionStreamActive(sessionId: string, controller: AbortController): boolean {
+    return !!streamingSessions.value[sessionId] && streamControllers.get(sessionId) === controller
+  }
 
   function deriveSessionTitleFromMessage(content: string): string {
     const normalized = content.replace(/\s+/g, ' ').trim()
@@ -72,17 +91,22 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function deleteSession(sessionId: string) {
+    if (isSessionStreaming(sessionId)) {
+      stopStreaming(sessionId)
+    }
+
     const index = sessions.value.findIndex((s) => s.id === sessionId)
     if (index !== -1) {
       sessions.value.splice(index, 1)
       if (currentSessionId.value === sessionId) {
-        currentSessionId.value = sessions.value[0]?.id || null
+        currentSessionId.value = null
       }
     }
   }
 
-  function addMessage(message: Omit<Message, 'id' | 'timestamp'>): Message {
-    if (!currentSession.value) {
+  function addMessage(message: Omit<Message, 'id' | 'timestamp'>, sessionId?: string): Message {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) {
       throw new Error('No active session')
     }
 
@@ -92,67 +116,72 @@ export const useChatStore = defineStore('chat', () => {
       timestamp: Date.now(),
     }
 
-    currentSession.value.messages.push(newMessage)
+    targetSession.messages.push(newMessage)
 
-    if (message.role === 'user' && currentSession.value.messages.length === 1) {
-      currentSession.value.title = deriveSessionTitleFromMessage(message.content)
+    if (message.role === 'user' && targetSession.messages.length === 1) {
+      targetSession.title = deriveSessionTitleFromMessage(message.content)
     }
 
-    currentSession.value.updatedAt = Date.now()
+    targetSession.updatedAt = Date.now()
 
     return newMessage
   }
 
-  function updateMessage(messageId: string, updates: Partial<Message>) {
-    if (!currentSession.value) return
+  function updateMessage(messageId: string, updates: Partial<Message>, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    const message = currentSession.value.messages.find((m) => m.id === messageId)
+    const message = targetSession.messages.find((m) => m.id === messageId)
     if (message) {
       Object.assign(message, updates)
-      currentSession.value.updatedAt = Date.now()
+      targetSession.updatedAt = Date.now()
     }
   }
 
-  function appendToMessage(messageId: string, content: string) {
-    if (!currentSession.value) return
+  function appendToMessage(messageId: string, content: string, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    const message = currentSession.value.messages.find((m) => m.id === messageId)
+    const message = targetSession.messages.find((m) => m.id === messageId)
     if (message) {
       message.content += content
-      currentSession.value.updatedAt = Date.now()
+      targetSession.updatedAt = Date.now()
     }
   }
 
-  function appendThinkingToMessage(messageId: string, content: string) {
-    if (!currentSession.value) return
+  function appendThinkingToMessage(messageId: string, content: string, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    const message = currentSession.value.messages.find((m) => m.id === messageId)
+    const message = targetSession.messages.find((m) => m.id === messageId)
     if (message) {
       message.thinking = `${message.thinking || ''}${content}`
-      currentSession.value.updatedAt = Date.now()
+      targetSession.updatedAt = Date.now()
     }
   }
 
-  function deleteMessage(messageId: string) {
-    if (!currentSession.value) return
+  function deleteMessage(messageId: string, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    const index = currentSession.value.messages.findIndex((m) => m.id === messageId)
+    const index = targetSession.messages.findIndex((m) => m.id === messageId)
     if (index !== -1) {
-      currentSession.value.messages.splice(index, 1)
-      currentSession.value.updatedAt = Date.now()
+      targetSession.messages.splice(index, 1)
+      targetSession.updatedAt = Date.now()
     }
   }
 
-  function removeMessagesAfter(messageId: string) {
-    if (!currentSession.value) return
+  function removeMessagesAfter(messageId: string, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    const index = currentSession.value.messages.findIndex((m) => m.id === messageId)
+    const index = targetSession.messages.findIndex((m) => m.id === messageId)
     if (index === -1) return
 
     const keepCount = index + 1
-    if (currentSession.value.messages.length > keepCount) {
-      currentSession.value.messages.splice(keepCount)
-      currentSession.value.updatedAt = Date.now()
+    if (targetSession.messages.length > keepCount) {
+      targetSession.messages.splice(keepCount)
+      targetSession.updatedAt = Date.now()
     }
   }
 
@@ -163,38 +192,69 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  function setCurrentSessionModel(modelId: string, modelProviderId?: ProviderId | null) {
-    if (!currentSession.value) return
+  function setCurrentSessionModel(modelId: string, modelProviderId?: ProviderId | null, sessionId?: string) {
+    const targetSession = getSession(sessionId)
+    if (!targetSession) return
 
-    currentSession.value.modelId = modelId
+    targetSession.modelId = modelId
     if (modelProviderId !== undefined) {
-      currentSession.value.modelProviderId = modelProviderId
+      targetSession.modelProviderId = modelProviderId
     }
-    currentSession.value.updatedAt = Date.now()
+    targetSession.updatedAt = Date.now()
   }
 
-  function setStreaming(value: boolean) {
-    isStreaming.value = value
-  }
-
-  function setAbortController(controller: AbortController | null) {
-    abortController.value = controller
-  }
-
-  function stopStreaming() {
-    // Always reset streaming state first
-    isStreaming.value = false
-
-    // Try to abort, but don't fail if controller is invalid
-    if (abortController.value) {
+  function startSessionStream(sessionId: string, controller: AbortController) {
+    const existingController = streamControllers.get(sessionId)
+    if (existingController && existingController !== controller) {
       try {
-        if (typeof abortController.value.abort === 'function') {
-          abortController.value.abort()
+        if (typeof existingController.abort === 'function') {
+          existingController.abort()
+        }
+      } catch (error) {
+        console.warn('[chat store] Failed to abort superseded controller:', error)
+      }
+    }
+
+    streamControllers.set(sessionId, controller)
+    streamingSessions.value = {
+      ...streamingSessions.value,
+      [sessionId]: true,
+    }
+  }
+
+  function finishSessionStream(sessionId: string, controller: AbortController) {
+    if (streamControllers.get(sessionId) !== controller) {
+      return
+    }
+
+    streamControllers.delete(sessionId)
+    if (streamingSessions.value[sessionId]) {
+      const next = { ...streamingSessions.value }
+      delete next[sessionId]
+      streamingSessions.value = next
+    }
+  }
+
+  function stopStreaming(sessionId?: string | null) {
+    const targetId = sessionId === undefined ? currentSessionId.value : sessionId
+    if (!targetId) return
+
+    if (streamingSessions.value[targetId]) {
+      const next = { ...streamingSessions.value }
+      delete next[targetId]
+      streamingSessions.value = next
+    }
+
+    const controller = streamControllers.get(targetId)
+    if (controller) {
+      streamControllers.delete(targetId)
+      try {
+        if (typeof controller.abort === 'function') {
+          controller.abort()
         }
       } catch (error) {
         console.warn('[chat store] Failed to abort:', error)
       }
-      abortController.value = null
     }
   }
 
@@ -210,8 +270,8 @@ export const useChatStore = defineStore('chat', () => {
     // State
     sessions,
     currentSessionId,
+    streamingSessions,
     isStreaming,
-    abortController,
     layoutMode,
     dualColumnState,
     // Getters
@@ -219,6 +279,9 @@ export const useChatStore = defineStore('chat', () => {
     currentMessages,
     sortedSessions,
     hasActiveSession,
+    getSession,
+    isSessionStreaming,
+    isSessionStreamActive,
     // Actions
     createSession,
     selectSession,
@@ -232,8 +295,8 @@ export const useChatStore = defineStore('chat', () => {
     removeMessagesAfter,
     clearCurrentSession,
     setCurrentSessionModel,
-    setStreaming,
-    setAbortController,
+    startSessionStream,
+    finishSessionStream,
     stopStreaming,
     setLayoutMode,
     updateDualColumnState,

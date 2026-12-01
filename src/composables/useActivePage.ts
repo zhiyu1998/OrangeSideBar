@@ -8,6 +8,9 @@ export interface ActivePageSnapshot {
 
 export interface UseActivePageOptions {
   onPageChange: (next: ActivePageSnapshot, prev: ActivePageSnapshot) => void
+  onPageKeyResolved?: (snapshot: ActivePageSnapshot) => void
+  onTabRemoved?: (tabId: number) => void
+  onTabReplaced?: (addedTabId: number, removedTabId: number) => void
   onReady?: (initial: ActivePageSnapshot) => void
 }
 
@@ -106,6 +109,7 @@ export function useActivePage(options: UseActivePageOptions) {
         }
 
         activePageKey.value = nextPageKey
+        options.onPageKeyResolved?.(getSnapshot())
       },
       () => {
         // Tab may have been closed before details resolved
@@ -139,6 +143,7 @@ export function useActivePage(options: UseActivePageOptions) {
     // First URL update right after tab activation adopts the key without firing a duplicate reset
     if (activePageKey.value === null) {
       activePageKey.value = nextPageKey
+      options.onPageKeyResolved?.(getSnapshot())
       return
     }
 
@@ -152,6 +157,7 @@ export function useActivePage(options: UseActivePageOptions) {
 
   function handleTabReplaced(addedTabId: number, removedTabId: number) {
     if (!isInitialized || isDisposed) return
+    options.onTabReplaced?.(addedTabId, removedTabId)
     if (removedTabId !== activeTabId.value) return
 
     const seq = ++eventSeq
@@ -169,12 +175,19 @@ export function useActivePage(options: UseActivePageOptions) {
           options.onPageChange(getSnapshot(), prev)
         } else if (nextPageKey) {
           activePageKey.value = nextPageKey
+          options.onPageKeyResolved?.(getSnapshot())
         }
       },
       () => {
         // Replacement tab may have closed before details resolved
       }
     )
+  }
+
+  function handleTabRemoved(tabId: number, removeInfo: chrome.tabs.OnRemovedInfo) {
+    if (!isInitialized || isDisposed) return
+    if (windowId !== null && removeInfo.windowId !== windowId) return
+    options.onTabRemoved?.(tabId)
   }
 
   onMounted(async () => {
@@ -207,6 +220,7 @@ export function useActivePage(options: UseActivePageOptions) {
     chrome.tabs.onActivated.addListener(handleTabActivated)
     chrome.tabs.onUpdated.addListener(handleTabUpdated)
     chrome.tabs.onReplaced.addListener(handleTabReplaced)
+    chrome.tabs.onRemoved.addListener(handleTabRemoved)
     listenersAttached = true
 
     options.onReady?.(getSnapshot())
@@ -218,6 +232,7 @@ export function useActivePage(options: UseActivePageOptions) {
       chrome.tabs.onActivated.removeListener(handleTabActivated)
       chrome.tabs.onUpdated.removeListener(handleTabUpdated)
       chrome.tabs.onReplaced.removeListener(handleTabReplaced)
+      chrome.tabs.onRemoved.removeListener(handleTabRemoved)
       listenersAttached = false
     }
   })
