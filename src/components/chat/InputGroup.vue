@@ -2,7 +2,7 @@
 import { ref, computed, nextTick } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { Send, Square, ImagePlus, X, Globe, Layers } from 'lucide-vue-next'
+import { Send, Square, ImagePlus, X, Globe, Layers, MousePointerClick } from 'lucide-vue-next'
 import ModelSelector from './ModelSelector.vue'
 import ReasoningEffortSelector from './ReasoningEffortSelector.vue'
 import BorderBeam from '@/components/inspira/ui/BorderBeam.vue'
@@ -11,6 +11,7 @@ import TabMentionPopover from './TabMentionPopover.vue'
 interface Props {
   isStreaming?: boolean
   disabled?: boolean
+  agentMode?: boolean
 }
 
 const props = defineProps<Props>()
@@ -24,6 +25,7 @@ interface SelectedTab {
 const emit = defineEmits<{
   send: [content: string, images?: string[], tabs?: SelectedTab[]]
   stop: []
+  'update:agentMode': [value: boolean]
 }>()
 
 const inputText = ref('')
@@ -199,10 +201,28 @@ function removeImage(index: number) {
       @close="showTabPopover = false"
     />
 
-    <!-- Model Selector -->
-    <div class="flex items-center gap-2">
-      <ModelSelector />
-      <ReasoningEffortSelector />
+    <!-- Model Selector & Agent Toggle -->
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <ModelSelector />
+        <ReasoningEffortSelector />
+      </div>
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        class="h-7 gap-1.5 px-2.5 text-xs flex-shrink-0 transition-colors"
+        :class="agentMode
+          ? 'border-primary/60 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+          : 'text-muted-foreground hover:text-foreground'"
+        :title="$t('chat.agent.toggleTitle')"
+        :disabled="disabled || isStreaming"
+        @click="emit('update:agentMode', !agentMode)"
+      >
+        <MousePointerClick class="h-3.5 w-3.5" />
+        <span>{{ $t('chat.agent.toggle') }}</span>
+      </Button>
     </div>
 
     <!-- Selected Tabs Pills -->
@@ -265,7 +285,7 @@ function removeImage(index: number) {
         <Textarea
           ref="textareaRef"
           v-model="inputText"
-          :placeholder="$t('chat.inputPlaceholder')"
+          :placeholder="agentMode ? $t('chat.agent.inputPlaceholder') : $t('chat.inputPlaceholder')"
           class="min-h-[36px] max-h-[200px] flex-1 resize-none border-none bg-transparent px-2 py-2 shadow-none focus-visible:ring-0 dark:bg-transparent"
           rows="1"
           :disabled="disabled"

@@ -128,6 +128,28 @@
       "loadingTabs": "Loading Tabs",
       "noMatch": "No tabs match your search",
       "tip": "Tip: Use {'@'} to reference specific tabs"
+    },
+    "agent": {
+      "toggle": "Agent",
+      "toggleTitle": "Toggle webpage automation mode (allows the model to inspect and operate the active tab)",
+      "inputPlaceholder": "Describe what to do on this page... (Enter to run)",
+      "stepsTitle": "Web actions ({n} steps)",
+      "confirmTitle": "Confirm webpage action",
+      "confirmHint": "This action may submit sensitive data or trigger an irreversible operation.",
+      "approve": "Allow",
+      "reject": "Reject",
+      "noActiveTab": "No active tab found to run agent actions.",
+      "tools": {
+        "get_page_state": "Inspect page",
+        "click": "Click element",
+        "type_text": "Type text",
+        "press_key": "Press key",
+        "scroll": "Scroll page",
+        "select_option": "Select option",
+        "navigate": "Navigate",
+        "extract_text": "Extract text",
+        "wait": "Wait"
+      }
     }
   },
   "share": {

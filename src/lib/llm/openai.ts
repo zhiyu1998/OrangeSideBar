@@ -19,6 +19,8 @@ import type {
   ChatCompletionResult,
   ChatMessage,
   ContentPart,
+  ToolDefinition,
+  ToolCall,
 } from './types'
 import type { ProviderId } from '@/types/provider'
 import type { ReasoningEffort } from '@/types/provider'
@@ -81,6 +83,38 @@ export class OpenAIProvider extends BaseLLMProvider {
     }
 
     for (const msg of messages) {
+      if (msg.role === 'tool') {
+        result.push({
+          role: 'tool',
+          tool_call_id: msg.toolCallId || '',
+          content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+        })
+        continue
+      }
+
+      if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+        const textContent = typeof msg.content === 'string'
+          ? msg.content
+          : msg.content
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('\n')
+
+        result.push({
+          role: 'assistant',
+          content: textContent || null,
+          tool_calls: msg.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function' as const,
+            function: {
+              name: tc.name,
+              arguments: tc.arguments || '{}',
+            },
+          })),
+        })
+        continue
+      }
+
       if (typeof msg.content === 'string') {
         result.push({
           role: msg.role as 'user' | 'assistant' | 'system',
@@ -129,11 +163,47 @@ export class OpenAIProvider extends BaseLLMProvider {
     return ['reasoning.encrypted_content']
   }
 
+  private convertToolsToChatCompletions(
+    tools?: ToolDefinition[]
+  ): OpenAI.ChatCompletionTool[] | undefined {
+    if (!tools || tools.length === 0) return undefined
+    return tools.map((tool) => ({
+      type: 'function' as const,
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      },
+    }))
+  }
+
+  private convertToolsToResponses(
+    tools?: ToolDefinition[]
+  ): ResponseCreateParamsBase['tools'] | undefined {
+    if (!tools || tools.length === 0) return undefined
+    return tools.map((tool) => ({
+      type: 'function' as const,
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      strict: false,
+    }))
+  }
+
   private convertMessagesToResponseInput(messages: ChatMessage[]): ResponseInput {
     const input: ResponseInput = []
 
     for (const msg of messages) {
       if (msg.role === 'system') continue
+
+      if (msg.role === 'tool') {
+        input.push({
+          type: 'function_call_output',
+          call_id: msg.toolCallId || '',
+          output: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+        })
+        continue
+      }
 
       if (msg.role === 'assistant') {
         const text = typeof msg.content === 'string'
@@ -143,21 +213,32 @@ export class OpenAIProvider extends BaseLLMProvider {
               .map((part) => part.text)
               .join('\n')
 
-        if (!text) continue
+        if (text) {
+          input.push({
+            id: `msg_${input.length}`,
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [
+              {
+                type: 'output_text',
+                text,
+                annotations: [],
+              },
+            ],
+          })
+        }
 
-        input.push({
-          id: `msg_${input.length}`,
-          type: 'message',
-          role: 'assistant',
-          status: 'completed',
-          content: [
-            {
-              type: 'output_text',
-              text,
-              annotations: [],
-            },
-          ],
-        })
+        if (msg.toolCalls && msg.toolCalls.length > 0) {
+          for (const tc of msg.toolCalls) {
+            input.push({
+              type: 'function_call',
+              call_id: tc.id,
+              name: tc.name,
+              arguments: tc.arguments || '{}',
+            })
+          }
+        }
         continue
       }
 
@@ -320,6 +401,7 @@ export class OpenAIProvider extends BaseLLMProvider {
 
     const client = this.getClient()
     const messages = this.convertMessages(params.messages, params.systemPrompt)
+    const tools = this.convertToolsToChatCompletions(params.tools)
 
     try {
       const stream = await client.chat.completions.create({
@@ -330,6 +412,12 @@ export class OpenAIProvider extends BaseLLMProvider {
         max_tokens: params.maxTokens,
         frequency_penalty: params.frequencyPenalty,
         presence_penalty: params.presencePenalty,
+        ...(tools
+          ? {
+              tools,
+              ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
+            }
+          : {}),
         ...(this.shouldSendReasoningEffort(params.reasoningEffort)
           ? { reasoning_effort: params.reasoningEffort }
           : {}),
@@ -339,38 +427,89 @@ export class OpenAIProvider extends BaseLLMProvider {
       })
 
       let isThinking = false
+      const pendingToolCalls = new Map<number, { id: string; name: string; arguments: string }>()
+      let flushedToolCalls = false
+      let doneYielded = false
+
+      const flushToolCalls = (): ToolCall[] => {
+        if (flushedToolCalls || pendingToolCalls.size === 0) return []
+        flushedToolCalls = true
+        const entries = Array.from(pendingToolCalls.entries()).sort((a, b) => a[0] - b[0])
+        return entries
+          .filter(([, tc]) => !!tc.name)
+          .map(([idx, tc]) => ({
+            id: tc.id || `call_${idx}_${Date.now()}`,
+            name: tc.name,
+            arguments: tc.arguments || '{}',
+          }))
+      }
 
       for await (const chunk of stream) {
-        const delta = chunk.choices[0]?.delta
+        const choice = chunk.choices[0]
+        const delta = choice?.delta
 
-        if (!delta) continue
+        if (delta) {
+          const reasoningText = this.extractReasoningText(delta)
+          if (reasoningText) {
+            yield { type: 'thinking', content: reasoningText }
+          }
 
-        const reasoningText = this.extractReasoningText(delta)
-        if (reasoningText) {
-          yield { type: 'thinking', content: reasoningText }
-        }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tcDelta of delta.tool_calls) {
+              const idx = tcDelta.index ?? 0
+              const existing = pendingToolCalls.get(idx) ?? {
+                id: '',
+                name: '',
+                arguments: '',
+              }
+              if (tcDelta.id) {
+                existing.id = tcDelta.id
+              }
+              if (tcDelta.function?.name) {
+                existing.name += tcDelta.function.name
+              }
+              if (tcDelta.function?.arguments) {
+                existing.arguments += tcDelta.function.arguments
+              }
+              pendingToolCalls.set(idx, existing)
+            }
+          }
 
-        const content = delta.content || ''
+          const content = delta.content || ''
 
-        if (content) {
-          // Detect thinking blocks (DeepSeek style)
-          if (content.includes('<think>')) {
-            isThinking = true
-            yield { type: 'thinking', content: content.replace('<think>', '') }
-          } else if (content.includes('</think>')) {
-            isThinking = false
-            yield { type: 'thinking', content: content.replace('</think>', '') }
-          } else if (isThinking) {
-            yield { type: 'thinking', content }
-          } else {
-            yield { type: 'text', content }
+          if (content) {
+            // Detect thinking blocks (DeepSeek style)
+            if (content.includes('<think>')) {
+              isThinking = true
+              yield { type: 'thinking', content: content.replace('<think>', '') }
+            } else if (content.includes('</think>')) {
+              isThinking = false
+              yield { type: 'thinking', content: content.replace('</think>', '') }
+            } else if (isThinking) {
+              yield { type: 'thinking', content }
+            } else {
+              yield { type: 'text', content }
+            }
           }
         }
 
         // Check for finish reason
-        if (chunk.choices[0]?.finish_reason) {
-          yield { type: 'done', content: '' }
+        if (choice?.finish_reason) {
+          for (const toolCall of flushToolCalls()) {
+            yield { type: 'tool_call', content: '', toolCall }
+          }
+          if (!doneYielded) {
+            doneYielded = true
+            yield { type: 'done', content: '' }
+          }
         }
+      }
+
+      for (const toolCall of flushToolCalls()) {
+        yield { type: 'tool_call', content: '', toolCall }
+      }
+      if (!doneYielded) {
+        yield { type: 'done', content: '' }
       }
     } catch (error) {
       if (error instanceof Error) {
@@ -388,6 +527,7 @@ export class OpenAIProvider extends BaseLLMProvider {
   private async *responseStream(params: ChatParams): AsyncGenerator<StreamChunk, void, unknown> {
     const client = this.getClient()
     const input = this.convertMessagesToResponseInput(params.messages)
+    const tools = this.convertToolsToResponses(params.tools)
 
     try {
       const stream = await client.responses.create({
@@ -399,6 +539,12 @@ export class OpenAIProvider extends BaseLLMProvider {
         max_output_tokens: params.maxTokens,
         reasoning: this.getResponsesReasoning(params.reasoningEffort),
         include: this.getResponsesInclude(params.reasoningEffort),
+        ...(tools
+          ? {
+              tools,
+              ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
+            }
+          : {}),
         store: false,
         stream: true,
       }, {
@@ -416,6 +562,19 @@ export class OpenAIProvider extends BaseLLMProvider {
           event.type === 'response.reasoning_summary_text.delta'
         ) {
           yield { type: 'thinking', content: event.delta }
+          continue
+        }
+
+        if (event.type === 'response.output_item.done' && event.item.type === 'function_call') {
+          yield {
+            type: 'tool_call',
+            content: '',
+            toolCall: {
+              id: event.item.call_id || event.item.id || `call_${Date.now()}`,
+              name: event.item.name,
+              arguments: event.item.arguments || '{}',
+            },
+          }
           continue
         }
 
@@ -452,6 +611,7 @@ export class OpenAIProvider extends BaseLLMProvider {
 
     const client = this.getClient()
     const messages = this.convertMessages(params.messages, params.systemPrompt)
+    const tools = this.convertToolsToChatCompletions(params.tools)
 
     const response = await client.chat.completions.create({
       model: params.model,
@@ -461,6 +621,12 @@ export class OpenAIProvider extends BaseLLMProvider {
       max_tokens: params.maxTokens,
       frequency_penalty: params.frequencyPenalty,
       presence_penalty: params.presencePenalty,
+      ...(tools
+        ? {
+            tools,
+            ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
+          }
+        : {}),
       ...(this.shouldSendReasoningEffort(params.reasoningEffort)
         ? { reasoning_effort: params.reasoningEffort }
         : {}),
@@ -470,9 +636,17 @@ export class OpenAIProvider extends BaseLLMProvider {
     })
 
     const choice = response.choices[0]
+    const toolCalls: ToolCall[] | undefined = choice?.message?.tool_calls
+      ?.filter((tc): tc is Extract<typeof tc, { type: 'function' }> => tc.type === 'function')
+      .map((tc) => ({
+        id: tc.id,
+        name: tc.function.name,
+        arguments: tc.function.arguments || '{}',
+      }))
 
     return {
       content: choice?.message?.content || '',
+      toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
       finishReason: (choice?.finish_reason as 'stop' | 'length' | 'content_filter' | 'tool_calls') || null,
       usage: response.usage
         ? {
@@ -487,6 +661,7 @@ export class OpenAIProvider extends BaseLLMProvider {
   private async response(params: ChatParams): Promise<ChatCompletionResult> {
     const client = this.getClient()
     const input = this.convertMessagesToResponseInput(params.messages)
+    const tools = this.convertToolsToResponses(params.tools)
 
     const response = await client.responses.create({
       model: params.model,
@@ -497,16 +672,38 @@ export class OpenAIProvider extends BaseLLMProvider {
       max_output_tokens: params.maxTokens,
       reasoning: this.getResponsesReasoning(params.reasoningEffort),
       include: this.getResponsesInclude(params.reasoningEffort),
+      ...(tools
+        ? {
+            tools,
+            ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
+          }
+        : {}),
       store: false,
       stream: false,
     }, {
       signal: params.signal,
     })
 
+    const toolCalls: ToolCall[] = []
+    for (const item of response.output || []) {
+      if (item.type === 'function_call') {
+        toolCalls.push({
+          id: item.call_id || item.id || `call_${toolCalls.length}`,
+          name: item.name,
+          arguments: item.arguments || '{}',
+        })
+      }
+    }
+
     return {
       content: this.extractResponseOutputText(response),
       thinking: this.extractResponseReasoningText(response) || undefined,
-      finishReason: response.status === 'completed' ? 'stop' : null,
+      toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      finishReason: toolCalls.length > 0
+        ? 'tool_calls'
+        : response.status === 'completed'
+          ? 'stop'
+          : null,
       usage: response.usage
         ? {
             promptTokens: response.usage.input_tokens,

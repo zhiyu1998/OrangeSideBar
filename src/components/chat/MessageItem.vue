@@ -4,7 +4,9 @@ import { User, Bot, Copy, RotateCcw, ChevronDown, ChevronUp, Check } from 'lucid
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import MarkdownRenderer from './MarkdownRenderer.vue'
+import AgentStepsBlock from './AgentStepsBlock.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
+import type { AgentStep } from '@/types/chat'
 
 interface Props {
   id: string
@@ -15,6 +17,7 @@ interface Props {
   thinking?: string
   thinkingStartedAt?: number
   thinkingFinishedAt?: number
+  agentSteps?: AgentStep[]
   error?: string
   images?: string[]
   isStreaming?: boolean
@@ -286,6 +289,13 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+
+      <!-- Agent Steps (for browser automation turns) -->
+      <AgentStepsBlock
+        v-if="!isUser && agentSteps && agentSteps.length > 0"
+        :steps="agentSteps"
+        :is-streaming="isStreaming"
+      />
 
       <!-- Message Content -->
       <div v-if="error" class="text-sm text-destructive">

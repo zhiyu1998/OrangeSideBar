@@ -2,6 +2,17 @@
  * Chat and Message Types
  */
 
+export interface AgentStep {
+  id: string
+  toolName: string
+  args: Record<string, unknown>
+  status: 'running' | 'awaiting_confirmation' | 'success' | 'error' | 'rejected'
+  summary?: string
+  output?: string
+  startedAt: number
+  finishedAt?: number
+}
+
 export interface Message {
   id: string
   role: 'system' | 'user' | 'assistant'
@@ -11,6 +22,7 @@ export interface Message {
   thinking?: string // Reasoning content for thinking models
   thinkingStartedAt?: number
   thinkingFinishedAt?: number
+  agentSteps?: AgentStep[]
   timestamp: number
   error?: string
 }

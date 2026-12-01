@@ -7,6 +7,7 @@ export const useUIStore = defineStore('ui', () => {
   const quickActionsExpanded = ref(true)
   const activeFeature = ref<string | null>(null)
   const isSettingsOpen = ref(false)
+  const agentMode = ref(false)
 
   // Actions
   function toggleSidebar() {
@@ -37,12 +38,21 @@ export const useUIStore = defineStore('ui', () => {
     isSettingsOpen.value = !isSettingsOpen.value
   }
 
+  function setAgentMode(enabled: boolean) {
+    agentMode.value = enabled
+  }
+
+  function toggleAgentMode() {
+    agentMode.value = !agentMode.value
+  }
+
   return {
     // State
     sidebarCollapsed,
     quickActionsExpanded,
     activeFeature,
     isSettingsOpen,
+    agentMode,
     // Actions
     toggleSidebar,
     setSidebarCollapsed,
@@ -51,5 +61,7 @@ export const useUIStore = defineStore('ui', () => {
     openSettings,
     closeSettings,
     toggleSettings,
+    setAgentMode,
+    toggleAgentMode,
   }
 })

@@ -12,6 +12,8 @@ import type {
   ChatCompletionResult,
   ChatMessage,
   ContentPart,
+  ToolDefinition,
+  ToolCall,
 } from './types'
 import type { ProviderId } from '@/types/provider'
 import type { ReasoningEffort } from '@/types/provider'
@@ -141,6 +143,43 @@ export class AnthropicProvider extends BaseLLMProvider {
     }
   }
 
+  private safeParseJsonObject(raw: string): Record<string, unknown> {
+    if (!raw || !raw.trim()) return {}
+    try {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {}
+    } catch {
+      return {}
+    }
+  }
+
+  private convertToolsToAnthropic(tools?: ToolDefinition[]): Anthropic.Tool[] | undefined {
+    if (!tools || tools.length === 0) return undefined
+    return tools.map((tool) => {
+      const schema = tool.parameters || {}
+      return {
+        name: tool.name,
+        description: tool.description,
+        input_schema: {
+          type: 'object' as const,
+          ...schema,
+        },
+      }
+    })
+  }
+
+  private convertToolChoiceToAnthropic(
+    toolChoice: ChatParams['toolChoice'],
+    hasTools: boolean
+  ): Anthropic.ToolChoice | undefined {
+    if (!hasTools || !toolChoice) return undefined
+    if (toolChoice === 'none') return { type: 'none' }
+    if (toolChoice === 'required') return { type: 'any' }
+    return { type: 'auto' }
+  }
+
   /**
    * Convert our message format to Anthropic format
    */
@@ -148,12 +187,65 @@ export class AnthropicProvider extends BaseLLMProvider {
     messages: ChatMessage[]
   ): Anthropic.MessageParam[] {
     const result: Anthropic.MessageParam[] = []
+    let pendingToolResults: Anthropic.ToolResultBlockParam[] = []
+
+    const flushToolResults = () => {
+      if (pendingToolResults.length === 0) return
+      result.push({
+        role: 'user',
+        content: pendingToolResults,
+      })
+      pendingToolResults = []
+    }
 
     for (const msg of messages) {
       // Skip system messages - they're handled separately in Anthropic API
       if (msg.role === 'system') continue
 
+      if (msg.role === 'tool') {
+        pendingToolResults.push({
+          type: 'tool_result',
+          tool_use_id: msg.toolCallId || '',
+          content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+        })
+        continue
+      }
+
+      flushToolResults()
+
+      if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+        const blocks: Anthropic.ContentBlockParam[] = []
+        const text = typeof msg.content === 'string'
+          ? msg.content
+          : msg.content
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('\n')
+
+        if (text) {
+          blocks.push({ type: 'text', text })
+        }
+
+        for (const tc of msg.toolCalls) {
+          blocks.push({
+            type: 'tool_use',
+            id: tc.id,
+            name: tc.name,
+            input: this.safeParseJsonObject(tc.arguments),
+          })
+        }
+
+        result.push({
+          role: 'assistant',
+          content: blocks,
+        })
+        continue
+      }
+
       if (typeof msg.content === 'string') {
+        if (msg.role === 'assistant' && !msg.content.trim()) {
+          continue
+        }
         result.push({
           role: msg.role as 'user' | 'assistant',
           content: msg.content,
@@ -180,6 +272,8 @@ export class AnthropicProvider extends BaseLLMProvider {
         })
       }
     }
+
+    flushToolResults()
 
     return result
   }
@@ -228,6 +322,12 @@ export class AnthropicProvider extends BaseLLMProvider {
     const client = this.getClient()
     const messages = this.convertMessages(params.messages)
     const systemPrompt = this.extractSystemPrompt(params.messages, params.systemPrompt)
+    const tools = this.convertToolsToAnthropic(params.tools)
+    const toolChoice = this.convertToolChoiceToAnthropic(params.toolChoice, !!tools)
+    // Skip extended thinking when tools are attached so multi-turn tool_result never fails on missing thinking signatures
+    const thinking = tools
+      ? undefined
+      : this.getThinkingConfig(params.model, params.reasoningEffort, params.maxTokens)
 
     try {
       const stream = client.messages.stream({
@@ -237,10 +337,14 @@ export class AnthropicProvider extends BaseLLMProvider {
         max_tokens: params.maxTokens || 4096,
         temperature: params.temperature,
         top_p: params.topP,
-        thinking: this.getThinkingConfig(params.model, params.reasoningEffort, params.maxTokens),
+        thinking,
+        ...(tools ? { tools } : {}),
+        ...(toolChoice ? { tool_choice: toolChoice } : {}),
       }, {
         signal: params.signal,
       })
+
+      const activeToolBlocks = new Map<number, { id: string; name: string; json: string }>()
 
       for await (const event of stream) {
         if (event.type === 'content_block_start') {
@@ -248,6 +352,12 @@ export class AnthropicProvider extends BaseLLMProvider {
 
           if (block.type === 'thinking' && block.thinking) {
             yield { type: 'thinking', content: block.thinking }
+          } else if (block.type === 'tool_use') {
+            activeToolBlocks.set(event.index, {
+              id: block.id,
+              name: block.name,
+              json: '',
+            })
           }
         } else if (event.type === 'content_block_delta') {
           const delta = event.delta
@@ -256,8 +366,39 @@ export class AnthropicProvider extends BaseLLMProvider {
             yield { type: 'text', content: delta.text }
           } else if (delta.type === 'thinking_delta' && delta.thinking) {
             yield { type: 'thinking', content: delta.thinking }
+          } else if (delta.type === 'input_json_delta') {
+            const pending = activeToolBlocks.get(event.index)
+            if (pending) {
+              pending.json += delta.partial_json
+            }
+          }
+        } else if (event.type === 'content_block_stop') {
+          const finished = activeToolBlocks.get(event.index)
+          if (finished) {
+            activeToolBlocks.delete(event.index)
+            yield {
+              type: 'tool_call',
+              content: '',
+              toolCall: {
+                id: finished.id,
+                name: finished.name,
+                arguments: finished.json.trim() || '{}',
+              },
+            }
           }
         } else if (event.type === 'message_stop') {
+          for (const [, pending] of activeToolBlocks) {
+            yield {
+              type: 'tool_call',
+              content: '',
+              toolCall: {
+                id: pending.id,
+                name: pending.name,
+                arguments: pending.json.trim() || '{}',
+              },
+            }
+          }
+          activeToolBlocks.clear()
           yield { type: 'done', content: '' }
         }
       }
@@ -281,6 +422,11 @@ export class AnthropicProvider extends BaseLLMProvider {
     const client = this.getClient()
     const messages = this.convertMessages(params.messages)
     const systemPrompt = this.extractSystemPrompt(params.messages, params.systemPrompt)
+    const tools = this.convertToolsToAnthropic(params.tools)
+    const toolChoice = this.convertToolChoiceToAnthropic(params.toolChoice, !!tools)
+    const thinking = tools
+      ? undefined
+      : this.getThinkingConfig(params.model, params.reasoningEffort, params.maxTokens)
 
     const response = await client.messages.create({
       model: params.model,
@@ -289,29 +435,39 @@ export class AnthropicProvider extends BaseLLMProvider {
       max_tokens: params.maxTokens || 4096,
       temperature: params.temperature,
       top_p: params.topP,
-      thinking: this.getThinkingConfig(params.model, params.reasoningEffort, params.maxTokens),
+      thinking,
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice } : {}),
     }, {
       signal: params.signal,
     })
 
-    // Extract text content
+    // Extract text, thinking, and tool_use content
     let content = ''
-    let thinking = ''
+    let thinkingText = ''
+    const toolCalls: ToolCall[] = []
 
     for (const block of response.content) {
       if (block.type === 'text') {
         content += block.text
-      }
-      // Handle thinking blocks
-      if (block.type === 'thinking' && 'thinking' in block) {
-        thinking += (block as { type: 'thinking'; thinking: string }).thinking
+      } else if (block.type === 'thinking' && 'thinking' in block) {
+        thinkingText += (block as { type: 'thinking'; thinking: string }).thinking
+      } else if (block.type === 'tool_use') {
+        toolCalls.push({
+          id: block.id,
+          name: block.name,
+          arguments: JSON.stringify(block.input ?? {}),
+        })
       }
     }
 
     return {
       content,
-      thinking: thinking || undefined,
-      finishReason: response.stop_reason as 'stop' | 'length' | null,
+      thinking: thinkingText || undefined,
+      toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      finishReason: response.stop_reason === 'tool_use'
+        ? 'tool_calls'
+        : (response.stop_reason as 'stop' | 'length' | null),
       usage: {
         promptTokens: response.usage.input_tokens,
         completionTokens: response.usage.output_tokens,

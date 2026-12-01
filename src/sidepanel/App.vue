@@ -2,9 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useChatStore } from '@/stores/chat'
+import { useUIStore } from '@/stores/ui'
 import { useChat } from '@/composables/useChat'
 import { useContent } from '@/composables/useContent'
 import { useActivePage, type ActivePageSnapshot } from '@/composables/useActivePage'
+import type { AgentConfirmRequest } from '@/lib/agent/types'
+import { AlertTriangle } from 'lucide-vue-next'
+import { Button } from '@/components/ui/button'
 import {
   bindTabPageSession,
   cloneWindowTabSessionState,
@@ -37,10 +41,11 @@ import {
 
 const settingsStore = useSettingsStore()
 const chatStore = useChatStore()
+const uiStore = useUIStore()
 
 // Keep vue-i18n locale in sync with the language setting
 useLocaleSync()
-const { sendMessage, stopStreaming, clearConversation, regenerate, isStreaming, messages } = useChat({
+const { sendMessage, sendAgentMessage, stopStreaming, clearConversation, regenerate, isStreaming, messages } = useChat({
   onSessionActivated: (sessionId) => {
     bindCurrentTabSession(sessionId)
   },
@@ -61,6 +66,14 @@ const sharePageTitle = ref<string>('')
 const sharePageUrl = ref<string>('')
 const historyOpen = ref(false)
 const actionNotice = ref<{ type: 'success' | 'error'; text: string } | null>(null)
+const pendingConfirmations = ref<Record<string, {
+  request: AgentConfirmRequest
+  resolve: (approved: boolean) => void
+}>>({})
+const activeConfirmation = computed(() => {
+  const sid = chatStore.currentSessionId
+  return sid ? pendingConfirmations.value[sid]?.request ?? null : null
+})
 let actionNoticeTimer: number | null = null
 const PENDING_SIDE_PANEL_ACTION_KEY = 'orangesidebar_pending_sidepanel_action'
 const SETTINGS_STORAGE_KEY = 'orangesidebar_settings'
@@ -309,8 +322,56 @@ interface SelectedTab {
   tabTitle?: string
 }
 
+function requestAgentConfirmation(
+  request: AgentConfirmRequest,
+  signal: AbortSignal
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+
+    const finish = (approved: boolean) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      if (pendingConfirmations.value[request.sessionId]?.request.stepId === request.stepId) {
+        const next = { ...pendingConfirmations.value }
+        delete next[request.sessionId]
+        pendingConfirmations.value = next
+      }
+      resolve(approved)
+    }
+
+    const onAbort = () => finish(false)
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    pendingConfirmations.value = {
+      ...pendingConfirmations.value,
+      [request.sessionId]: {
+        request,
+        resolve: finish,
+      },
+    }
+  })
+}
+
+function resolveSessionConfirmation(sessionId: string | null | undefined, approved: boolean) {
+  if (!sessionId) return
+  const entry = pendingConfirmations.value[sessionId]
+  if (entry) {
+    entry.resolve(approved)
+  }
+}
+
+function clearAllConfirmations() {
+  for (const entry of Object.values(pendingConfirmations.value)) {
+    entry.resolve(false)
+  }
+  pendingConfirmations.value = {}
+}
+
 async function handleSend(content: string, images?: string[], selectedTabs?: SelectedTab[]) {
-  let llmContent = undefined
+  let llmContent: string | undefined
+  let displayContent = content
   
   if (selectedTabs && selectedTabs.length > 0) {
     const generation = getPageGeneration()
@@ -353,34 +414,53 @@ async function handleSend(content: string, images?: string[], selectedTabs?: Sel
 
     if (combinedContent) {
       llmContent = `${content}\n\n${t('sidepanel.contextFromTabs', { n: tabsToProcess.length })}\n${combinedContent}`
-      const displayContent = `${content} ${t('sidepanel.contextBadge', { n: tabsToProcess.length })}`
-      
-      // Send the message with full context
-      const sent = await sendMessage(displayContent, images, llmContent)
-      
-      // Cleanup: Find that user message and clear its voluminous llmContent 
-      // so subsequent turns don't carry the dead weight.
-      if (sent) {
-        const sentSession = chatStore.getSession(sent.sessionId)
-        const targetUserMsg = sentSession?.messages.find((m) => m.id === sent.userMessageId)
-        if (targetUserMsg?.llmContent) {
-          chatStore.updateMessage(
-            sent.userMessageId,
-            {
-              llmContent: `${content}\n\n${t('sidepanel.tabContextUsedOnce')}`,
-            },
-            sent.sessionId
-          )
-        }
-      }
-      return
+      displayContent = `${content} ${t('sidepanel.contextBadge', { n: tabsToProcess.length })}`
     }
   }
 
-  void sendMessage(content, images)
+  let sent: { sessionId: string; userMessageId: string } | null = null
+
+  if (uiStore.agentMode) {
+    const snapshot = getSnapshot()
+    let targetTabId = snapshot.tabId
+    if (targetTabId === null && typeof chrome !== 'undefined' && chrome.tabs) {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true })
+      targetTabId = activeTab?.id ?? null
+    }
+    if (targetTabId === null) {
+      showActionNotice('error', t('chat.agent.noActiveTab'))
+      return
+    }
+    sent = await sendAgentMessage(displayContent, {
+      tabId: targetTabId,
+      images,
+      llmContent,
+      driverKind: 'scripting',
+      onConfirmAction: requestAgentConfirmation,
+    })
+  } else {
+    sent = await sendMessage(displayContent, images, llmContent)
+  }
+
+  // Cleanup: Find that user message and clear its voluminous llmContent
+  // so subsequent turns don't carry the dead weight.
+  if (sent && llmContent) {
+    const sentSession = chatStore.getSession(sent.sessionId)
+    const targetUserMsg = sentSession?.messages.find((m) => m.id === sent.userMessageId)
+    if (targetUserMsg?.llmContent) {
+      chatStore.updateMessage(
+        sent.userMessageId,
+        {
+          llmContent: `${content}\n\n${t('sidepanel.tabContextUsedOnce')}`,
+        },
+        sent.sessionId
+      )
+    }
+  }
 }
 
 function handleStop() {
+  resolveSessionConfirmation(chatStore.currentSessionId, false)
   stopStreaming()
 }
 
@@ -393,6 +473,7 @@ function handleRegenerate(messageId: string) {
 }
 
 function handleClearConversation() {
+  resolveSessionConfirmation(chatStore.currentSessionId, false)
   if (chatStore.isStreaming) {
     stopStreaming()
   }
@@ -406,6 +487,7 @@ function handleSelectSession(sessionId: string) {
 }
 
 function handleDeleteSession(sessionId: string) {
+  resolveSessionConfirmation(sessionId, false)
   if (chatStore.isSessionStreaming(sessionId)) {
     stopStreaming(sessionId)
   }
@@ -415,6 +497,7 @@ function handleDeleteSession(sessionId: string) {
 }
 
 function handleNewChat() {
+  resolveSessionConfirmation(chatStore.currentSessionId, false)
   if (chatStore.isStreaming) {
     stopStreaming()
   }
@@ -431,6 +514,13 @@ function handlePageSwitch(next: ActivePageSnapshot) {
     window.clearTimeout(actionNoticeTimer)
     actionNoticeTimer = null
   }
+  if (uiStore.agentMode) {
+    if (chatStore.currentSessionId && next.tabId !== null) {
+      bindTabPageSession(tabSessionState, next.tabId, next.pageKey, chatStore.currentSessionId)
+      persistTabSessionState(next.windowId)
+    }
+    return
+  }
   syncActiveSessionForSnapshot(next)
 }
 
@@ -439,6 +529,13 @@ const { getSnapshot, getPageGeneration } = useActivePage({
     handlePageSwitch(next)
   },
   onPageKeyResolved: (snapshot) => {
+    if (uiStore.agentMode) {
+      if (chatStore.currentSessionId && snapshot.tabId !== null) {
+        bindTabPageSession(tabSessionState, snapshot.tabId, snapshot.pageKey, chatStore.currentSessionId)
+        persistTabSessionState(snapshot.windowId)
+      }
+      return
+    }
     syncActiveSessionForSnapshot(snapshot)
   },
   onTabRemoved: (tabId) => {
@@ -610,6 +707,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearAllConfirmations()
   chrome.storage.onChanged.removeListener(handlePendingActionStorageChange)
   if (actionNoticeTimer !== null) {
     window.clearTimeout(actionNoticeTimer)
@@ -696,10 +794,50 @@ onBeforeUnmount(() => {
       @regenerate="handleRegenerate"
     />
 
+    <!-- Agent Confirmation Bar -->
+    <div
+      v-if="activeConfirmation"
+      class="mx-3 mb-2 rounded-xl border border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/40 px-3 py-2.5 text-xs flex-shrink-0"
+    >
+      <div class="flex items-start gap-2">
+        <AlertTriangle class="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+        <div class="min-w-0 flex-1">
+          <div class="font-semibold text-foreground">
+            {{ $t('chat.agent.confirmTitle') }}
+          </div>
+          <div class="mt-0.5 text-muted-foreground break-words">
+            {{ activeConfirmation.title }} ({{ activeConfirmation.detail }})
+          </div>
+          <div class="mt-0.5 text-[11px] text-muted-foreground/80">
+            {{ $t('chat.agent.confirmHint') }}
+          </div>
+          <div class="mt-2 flex items-center gap-2">
+            <Button
+              size="sm"
+              class="h-7 px-3 text-xs"
+              @click="resolveSessionConfirmation(activeConfirmation.sessionId, true)"
+            >
+              {{ $t('chat.agent.approve') }}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-3 text-xs"
+              @click="resolveSessionConfirmation(activeConfirmation.sessionId, false)"
+            >
+              {{ $t('chat.agent.reject') }}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Input -->
     <InputGroup
       :is-streaming="isStreaming"
+      :agent-mode="uiStore.agentMode"
       class="flex-shrink-0"
+      @update:agent-mode="uiStore.setAgentMode"
       @send="handleSend"
       @stop="handleStop"
     />

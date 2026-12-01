@@ -9,7 +9,25 @@ import type { OpenAIRequestMode } from '@/types/provider'
 /**
  * Message role types
  */
-export type MessageRole = 'system' | 'user' | 'assistant'
+export type MessageRole = 'system' | 'user' | 'assistant' | 'tool'
+
+/**
+ * Tool definition for LLM function calling
+ */
+export interface ToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+/**
+ * Tool call requested by the model
+ */
+export interface ToolCall {
+  id: string
+  name: string
+  arguments: string
+}
 
 /**
  * Content part for multimodal messages
@@ -36,6 +54,9 @@ export type ContentPart = TextContent | ImageContent
 export interface ChatMessage {
   role: MessageRole
   content: string | ContentPart[]
+  toolCalls?: ToolCall[]
+  toolCallId?: string
+  toolName?: string
 }
 
 /**
@@ -52,6 +73,8 @@ export interface ChatParams {
   presencePenalty?: number
   reasoningEffort?: ReasoningEffort
   openAIRequestMode?: OpenAIRequestMode
+  tools?: ToolDefinition[]
+  toolChoice?: 'auto' | 'none' | 'required'
   stream?: boolean
   signal?: AbortSignal
 }
@@ -60,8 +83,9 @@ export interface ChatParams {
  * Streaming chunk types
  */
 export interface StreamChunk {
-  type: 'text' | 'thinking' | 'error' | 'done'
+  type: 'text' | 'thinking' | 'tool_call' | 'error' | 'done'
   content: string
+  toolCall?: ToolCall
 }
 
 /**
@@ -90,6 +114,7 @@ export interface LLMProviderConfig {
 export interface ChatCompletionResult {
   content: string
   thinking?: string
+  toolCalls?: ToolCall[]
   finishReason: 'stop' | 'length' | 'content_filter' | 'tool_calls' | null
   usage?: {
     promptTokens: number

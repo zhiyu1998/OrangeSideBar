@@ -9,8 +9,12 @@ import type { ChatMessage, ContentPart, StreamChunk } from '@/lib/llm/types'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { getSystemPrompt } from '@/constants/prompts'
+import { createBrowserDriver } from '@/lib/agent/drivers'
+import { runBrowserAgent } from '@/lib/agent/runner'
+import type { AgentConfirmRequest, BrowserDriverKind } from '@/lib/agent/types'
 import { t } from '@/locales'
 import type { ProviderId } from '@/types/provider'
+import type { AgentStep } from '@/types/chat'
 
 export interface UseChatOptions {
   modelId?: string
@@ -154,7 +158,15 @@ export function useChat(options: UseChatOptions = {}) {
   function buildApiMessages(sessionId: string, excludeMessageId: string): ChatMessage[] {
     const sessionMessages = chatStore.getSession(sessionId)?.messages || []
     return sessionMessages
-      .filter((m) => m.id !== excludeMessageId)
+      .filter((m) => {
+        if (m.id === excludeMessageId) return false
+        const text = (m.llmContent || m.content || '').trim()
+        const hasImages = m.role === 'user' && !!m.images && m.images.length > 0
+        // Drop empty/failed assistant placeholders from prior turns so providers never see empty assistant messages
+        if (m.role === 'assistant' && !text) return false
+        if (m.role === 'user' && !text && !hasImages) return false
+        return true
+      })
       .map((m) => {
         const text = m.llmContent || m.content
 
@@ -338,6 +350,178 @@ export function useChat(options: UseChatOptions = {}) {
   }
 
   /**
+   * Run a browser-automation agent turn for the specified tab
+   */
+  async function sendAgentMessage(
+    content: string,
+    agentOptions: {
+      tabId: number
+      images?: string[]
+      llmContent?: string
+      driverKind?: BrowserDriverKind
+      maxSteps?: number
+      onConfirmAction?: (request: AgentConfirmRequest, signal: AbortSignal) => Promise<boolean>
+    }
+  ): Promise<{ sessionId: string; userMessageId: string } | null> {
+    if (!content.trim() && (!agentOptions.images || agentOptions.images.length === 0)) {
+      return null
+    }
+
+    error.value = null
+    const targetModelId = modelId.value
+    const targetProviderId = modelProviderId.value
+
+    let targetSession = chatStore.currentSession
+    if (!targetSession) {
+      targetSession = chatStore.createSession(targetModelId, undefined, targetProviderId)
+    } else {
+      chatStore.setCurrentSessionModel(targetModelId, targetProviderId, targetSession.id)
+    }
+    const targetSessionId = targetSession.id
+
+    options.onSessionActivated?.(targetSessionId)
+
+    const userMessage = chatStore.addMessage(
+      {
+        role: 'user',
+        content,
+        llmContent: agentOptions.llmContent || undefined,
+        images: agentOptions.images,
+      },
+      targetSessionId
+    )
+
+    const assistantMessage = chatStore.addMessage(
+      {
+        role: 'assistant',
+        content: '',
+        thinking: '',
+        agentSteps: [],
+      },
+      targetSessionId
+    )
+
+    const selectedProviderId = targetProviderId ?? modelProviderId.value
+    const provider = resolveProviderForModel(targetModelId, selectedProviderId)
+
+    if (!provider) {
+      const disabledProvider = getDisabledProviderForModel(targetModelId, selectedProviderId)
+      const errMsg = disabledProvider
+        ? t('errors.providerDisabled', { name: settingsStore.getProviderName(disabledProvider) })
+        : t('errors.noProviderForModel', { model: targetModelId })
+      error.value = errMsg
+      chatStore.updateMessage(assistantMessage.id, { error: errMsg }, targetSessionId)
+      return { sessionId: targetSessionId, userMessageId: userMessage.id }
+    }
+
+    if (!provider.isConfigured()) {
+      const errMsg = t('errors.providerNotConfigured', { name: provider.providerName })
+      error.value = errMsg
+      chatStore.updateMessage(assistantMessage.id, { error: errMsg }, targetSessionId)
+      return { sessionId: targetSessionId, userMessageId: userMessage.id }
+    }
+
+    const apiMessages = buildApiMessages(targetSessionId, assistantMessage.id)
+    const abortController = new AbortController()
+    chatStore.startSessionStream(targetSessionId, abortController)
+
+    const driver = createBrowserDriver(agentOptions.driverKind || 'scripting')
+    let thinkingStarted = false
+    let thinkingFinished = false
+
+    const updateSteps = (updater: (steps: AgentStep[]) => AgentStep[]) => {
+      const msg = chatStore
+        .getSession(targetSessionId)
+        ?.messages.find((m) => m.id === assistantMessage.id)
+      const current = msg?.agentSteps ? [...msg.agentSteps] : []
+      chatStore.updateMessage(assistantMessage.id, { agentSteps: updater(current) }, targetSessionId)
+    }
+
+    try {
+      await runBrowserAgent({
+        provider,
+        driver,
+        tabId: agentOptions.tabId,
+        sessionId: targetSessionId,
+        model: targetModelId,
+        messages: apiMessages,
+        systemPrompt: getSystemPrompt(settingsStore.currentSystemPrompt),
+        temperature: settingsStore.modelParameters.temperature,
+        topP: settingsStore.modelParameters.topP,
+        maxTokens: settingsStore.modelParameters.maxTokens,
+        frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+        presencePenalty: settingsStore.modelParameters.presencePenalty,
+        reasoningEffort: settingsStore.reasoningEffort,
+        openAIRequestMode: settingsStore.openAIRequestMode,
+        maxSteps: agentOptions.maxSteps,
+        signal: abortController.signal,
+        onThinkingDelta: (delta) => {
+          if (!thinkingStarted) {
+            thinkingStarted = true
+            chatStore.updateMessage(
+              assistantMessage.id,
+              { thinkingStartedAt: Date.now(), thinkingFinishedAt: undefined },
+              targetSessionId
+            )
+          }
+          chatStore.appendThinkingToMessage(assistantMessage.id, delta, targetSessionId)
+        },
+        onTextDelta: (delta) => {
+          if (thinkingStarted && !thinkingFinished) {
+            thinkingFinished = true
+            chatStore.updateMessage(
+              assistantMessage.id,
+              { thinkingFinishedAt: Date.now() },
+              targetSessionId
+            )
+          }
+          chatStore.appendToMessage(assistantMessage.id, delta, targetSessionId)
+        },
+        onStepStart: (step) => {
+          if (thinkingStarted && !thinkingFinished) {
+            thinkingFinished = true
+            chatStore.updateMessage(
+              assistantMessage.id,
+              { thinkingFinishedAt: Date.now() },
+              targetSessionId
+            )
+          }
+          updateSteps((steps) => [...steps, step])
+        },
+        onStepUpdate: (stepId, patch) => {
+          updateSteps((steps) =>
+            steps.map((step) => (step.id === stepId ? { ...step, ...patch } : step))
+          )
+        },
+        onConfirmAction: agentOptions.onConfirmAction
+          ? (request) => agentOptions.onConfirmAction!(request, abortController.signal)
+          : undefined,
+      })
+    } catch (err) {
+      console.error('[useChat] Agent error:', err)
+      if (!abortController.signal.aborted) {
+        const message = err instanceof Error
+          ? (err.name !== 'AbortError' ? err.message : '')
+          : t('errors.unknownErrorOccurred')
+        if (message) {
+          error.value = message
+          chatStore.updateMessage(assistantMessage.id, { error: message }, targetSessionId)
+        }
+      }
+    } finally {
+      chatStore.finishSessionStream(targetSessionId, abortController)
+      const finalMsg = chatStore
+        .getSession(targetSessionId)
+        ?.messages.find((m) => m.id === assistantMessage.id)
+      if (finalMsg?.thinking && !finalMsg.thinkingFinishedAt) {
+        chatStore.updateMessage(assistantMessage.id, { thinkingFinishedAt: Date.now() }, targetSessionId)
+      }
+    }
+
+    return { sessionId: targetSessionId, userMessageId: userMessage.id }
+  }
+
+  /**
    * Handle stream chunk
    */
   function handleStreamChunk(sessionId: string, chunk: StreamChunk, messageId: string) {
@@ -468,6 +652,7 @@ export function useChat(options: UseChatOptions = {}) {
 
     // Actions
     sendMessage,
+    sendAgentMessage,
     stopStreaming,
     clearConversation,
     regenerate,

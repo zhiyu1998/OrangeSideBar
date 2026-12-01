@@ -128,6 +128,28 @@
       "loadingTabs": "正在加载标签页",
       "noMatch": "没有匹配的标签页",
       "tip": "提示：使用 {'@'} 引用特定标签页"
+    },
+    "agent": {
+      "toggle": "操作网页",
+      "toggleTitle": "切换网页操作 Agent 模式（允许模型观察并操作当前标签页）",
+      "inputPlaceholder": "描述要在此网页执行的操作...（Enter 开始执行）",
+      "stepsTitle": "网页操作步骤（共 {n} 步）",
+      "confirmTitle": "确认敏感网页操作",
+      "confirmHint": "该操作涉及敏感输入或不可逆操作，请确认后继续。",
+      "approve": "允许执行",
+      "reject": "拒绝",
+      "noActiveTab": "未找到可操作的活动标签页。",
+      "tools": {
+        "get_page_state": "读取页面状态",
+        "click": "点击元素",
+        "type_text": "输入文本",
+        "press_key": "按键",
+        "scroll": "滚动页面",
+        "select_option": "选择下拉项",
+        "navigate": "页面导航",
+        "extract_text": "提取文本",
+        "wait": "等待"
+      }
     }
   },
   "share": {
