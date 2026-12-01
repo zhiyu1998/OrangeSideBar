@@ -785,6 +785,7 @@ onBeforeUnmount(() => {
 
     <!-- Messages -->
     <MessageList
+      :session-id="chatStore.currentSessionId"
       :messages="messages"
       :assistant-label="assistantLabel"
       :assistant-avatar-svg="assistantAvatarSvg"
