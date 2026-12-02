@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
@@ -17,6 +17,15 @@ const props = withDefaults(defineProps<Props>(), {
 
 const renderedContent = ref('')
 const containerRef = ref<HTMLElement | null>(null)
+let renderSeq = 0
+let rafId: number | null = null
+
+function cancelPendingFrame() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
+}
 
 function formatMermaidError(error: unknown): unknown {
   if (error instanceof Error) {
@@ -110,6 +119,7 @@ marked.use({ renderer })
 
 // Render markdown content
 async function renderContent(content: string) {
+  const seq = ++renderSeq
   if (!content) {
     renderedContent.value = ''
     return
@@ -117,24 +127,38 @@ async function renderContent(content: string) {
 
   try {
     const html = await marked.parse(content)
+    if (seq !== renderSeq) return
     renderedContent.value = DOMPurify.sanitize(html, {
       ADD_TAGS: ['iframe'],
       ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling'],
     })
-    if (!props.isStreaming) {
+    if (!props.isStreaming && seq === renderSeq) {
       await renderMermaid()
     }
   } catch (error) {
+    if (seq !== renderSeq) return
     console.error('Markdown render error:', error)
     renderedContent.value = content
   }
+}
+
+function scheduleRender(content: string, immediate: boolean) {
+  cancelPendingFrame()
+  if (immediate || typeof requestAnimationFrame !== 'function') {
+    void renderContent(content)
+    return
+  }
+  rafId = requestAnimationFrame(() => {
+    rafId = null
+    void renderContent(props.content)
+  })
 }
 
 // Watch for content changes
 watch(
   () => props.content,
   (newContent) => {
-    renderContent(newContent)
+    scheduleRender(newContent, !props.isStreaming)
   },
   { immediate: true }
 )
@@ -143,10 +167,15 @@ watch(
   () => props.isStreaming,
   (streaming) => {
     if (!streaming) {
-      renderMermaid()
+      scheduleRender(props.content, true)
     }
   }
 )
+
+onBeforeUnmount(() => {
+  cancelPendingFrame()
+  renderSeq += 1
+})
 </script>
 
 <template>

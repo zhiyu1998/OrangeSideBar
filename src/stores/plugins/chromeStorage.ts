@@ -2,6 +2,8 @@ import type { PiniaPluginContext, StateTree } from 'pinia'
 import { watch } from 'vue'
 
 const STORAGE_PREFIX = 'orangesidebar_'
+const STREAMING_SAVE_INTERVAL_MS = 300
+const MAX_PENDING_SELF_SNAPSHOTS = 50
 
 /**
  * Keys that should NOT be persisted (runtime-only state)
@@ -41,13 +43,19 @@ function filterState(storeId: string, state: StateTree): Partial<StateTree> {
 export function chromeStoragePlugin({ store }: PiniaPluginContext) {
   const storageKey = `${STORAGE_PREFIX}${store.$id}`
   let suppressSaves = 0
+  let saveTimer: ReturnType<typeof setTimeout> | null = null
+  const pendingSelfSnapshots: string[] = []
 
-  function serializeFilteredState(): string | null {
+  function serializeState(state: StateTree): string | null {
     try {
-      return JSON.stringify(filterState(store.$id, store.$state))
+      return JSON.stringify(filterState(store.$id, state))
     } catch {
       return null
     }
+  }
+
+  function serializeFilteredState(): string | null {
+    return serializeState(store.$state)
   }
 
   let lastSavedSnapshot: string | null = serializeFilteredState()
@@ -67,6 +75,61 @@ export function chromeStoragePlugin({ store }: PiniaPluginContext) {
       setTimeout(() => {
         suppressSaves = Math.max(0, suppressSaves - 1)
       }, 0)
+    }
+  }
+
+  function isStoreStreamingLocally(): boolean {
+    if (store.$id !== 'chat') return false
+    const streamingSessions = store.$state.streamingSessions as Record<string, boolean> | undefined
+    return !!streamingSessions && Object.keys(streamingSessions).length > 0
+  }
+
+  function clearSaveTimer() {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+  }
+
+  function recordSelfSnapshot(serialized: string) {
+    pendingSelfSnapshots.push(serialized)
+    if (pendingSelfSnapshots.length > MAX_PENDING_SELF_SNAPSHOTS) {
+      pendingSelfSnapshots.shift()
+    }
+  }
+
+  function consumeSelfSnapshot(incoming: string): boolean {
+    const idx = pendingSelfSnapshots.indexOf(incoming)
+    if (idx !== -1) {
+      pendingSelfSnapshots.splice(idx, 1)
+      return true
+    }
+    return incoming === lastSavedSnapshot
+  }
+
+  function flushSave() {
+    clearSaveTimer()
+    const filteredState = filterState(store.$id, store.$state)
+    try {
+      const serialized = JSON.stringify(filteredState)
+      if (serialized === lastSavedSnapshot) return
+      lastSavedSnapshot = serialized
+      recordSelfSnapshot(serialized)
+      chrome.storage.local.set({ [storageKey]: JSON.parse(serialized) })
+    } catch (error) {
+      console.warn(`Failed to save state for store "${store.$id}":`, error)
+    }
+  }
+
+  function scheduleSave(delayMs: number) {
+    if (delayMs <= 0) {
+      flushSave()
+      return
+    }
+    if (saveTimer === null) {
+      saveTimer = setTimeout(() => {
+        flushSave()
+      }, delayMs)
     }
   }
 
@@ -96,9 +159,21 @@ export function chromeStoragePlugin({ store }: PiniaPluginContext) {
       const change = changes[storageKey]
       if (!change?.newValue) return
 
+      const filteredState = filterState(store.$id, change.newValue as StateTree)
+      const incomingSerialized = serializeState(filteredState)
+
+      // Ignore async echoes of our own writes so rapid streaming updates never get rewound
+      if (incomingSerialized !== null && consumeSelfSnapshot(incomingSerialized)) {
+        return
+      }
+
+      // Never overwrite an active local stream or pending local flush with remote snapshots
+      if (isStoreStreamingLocally() || saveTimer !== null) {
+        return
+      }
+
       try {
         withSuppressedSave(() => {
-          const filteredState = filterState(store.$id, change.newValue as StateTree)
           store.$patch(filteredState)
           lastSavedSnapshot = serializeFilteredState()
         })
@@ -110,21 +185,32 @@ export function chromeStoragePlugin({ store }: PiniaPluginContext) {
     // Watch for state changes and sync to Chrome storage
     watch(
       () => store.$state,
-      (state) => {
+      () => {
         if (suppressSaves > 0) return
-        // Filter out non-serializable and transient state before saving
-        const filteredState = filterState(store.$id, state)
-        try {
-          const serialized = JSON.stringify(filteredState)
-          if (serialized === lastSavedSnapshot) return
-          lastSavedSnapshot = serialized
-          chrome.storage.local.set({ [storageKey]: JSON.parse(serialized) })
-        } catch (error) {
-          console.warn(`Failed to save state for store "${store.$id}":`, error)
+        if (isStoreStreamingLocally()) {
+          scheduleSave(STREAMING_SAVE_INTERVAL_MS)
+        } else {
+          flushSave()
         }
       },
       { deep: true }
     )
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => {
+        if (saveTimer !== null) {
+          flushSave()
+        }
+      })
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden' && saveTimer !== null) {
+          flushSave()
+        }
+      })
+    }
   } else {
     resolveHydration()
   }
