@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { Message } from '@/types/chat'
 import MarkdownRenderer from '@/components/chat/MarkdownRenderer.vue'
 import { getAppLocale, t } from '@/locales'
+import { formatFileSize } from '@/lib/attachments'
 
 interface Props {
   messages: Message[]
@@ -93,14 +94,26 @@ function formatTimestamp(ts?: number) {
                 >
               </div>
 
+              <div v-if="m.attachments && m.attachments.length > 0" class="flex flex-wrap gap-1.5 mb-2">
+                <div
+                  v-for="att in m.attachments"
+                  :key="att.id"
+                  class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs"
+                  style="background-color: rgba(31, 41, 55, 0.04); border-color: rgba(17, 24, 39, 0.12); color: #1f2937;"
+                >
+                  <span class="font-medium">{{ att.name }}</span>
+                  <span style="color: rgba(31, 41, 55, 0.6);">{{ formatFileSize(att.size) }}</span>
+                </div>
+              </div>
+
               <div v-if="m.error" class="text-sm" style="color: #dc2626;">
                 {{ m.error }}
               </div>
 
-              <div v-else-if="m.role === 'user' || m.role === 'system'" class="text-sm whitespace-pre-wrap break-words">
+              <div v-else-if="(m.role === 'user' || m.role === 'system') && m.content" class="text-sm whitespace-pre-wrap break-words">
                 {{ m.content }}
               </div>
-              <MarkdownRenderer v-else :content="m.content" :theme="'light'" />
+              <MarkdownRenderer v-else-if="m.role === 'assistant'" :content="m.content" :theme="'light'" />
 
               <div
                 v-if="m.thinking"

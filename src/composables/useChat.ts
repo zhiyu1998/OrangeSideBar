@@ -14,7 +14,8 @@ import { runBrowserAgent } from '@/lib/agent/runner'
 import type { AgentConfirmRequest, BrowserDriverKind } from '@/lib/agent/types'
 import { t } from '@/locales'
 import type { ProviderId } from '@/types/provider'
-import type { AgentStep } from '@/types/chat'
+import type { AgentStep, ChatAttachment } from '@/types/chat'
+import { formatAttachmentsForLlm } from '@/lib/attachments'
 
 export interface UseChatOptions {
   modelId?: string
@@ -162,19 +163,25 @@ export function useChat(options: UseChatOptions = {}) {
         if (m.id === excludeMessageId) return false
         const text = (m.llmContent || m.content || '').trim()
         const hasImages = m.role === 'user' && !!m.images && m.images.length > 0
+        const hasAttachments = m.role === 'user' && !!m.attachments && m.attachments.length > 0
         // Drop empty/failed assistant placeholders from prior turns so providers never see empty assistant messages
         if (m.role === 'assistant' && !text) return false
-        if (m.role === 'user' && !text && !hasImages) return false
+        if (m.role === 'user' && !text && !hasImages && !hasAttachments) return false
         return true
       })
       .map((m) => {
-        const text = m.llmContent || m.content
+        const baseText = (m.llmContent || m.content || '').trim()
+        const attachmentText =
+          m.role === 'user' && m.attachments && m.attachments.length > 0
+            ? formatAttachmentsForLlm(m.attachments)
+            : ''
+        const combinedText = [baseText, attachmentText].filter(Boolean).join('\n\n')
 
         if (m.role === 'user' && m.images && m.images.length > 0) {
           const parts: ContentPart[] = []
 
-          if (text) {
-            parts.push({ type: 'text', text })
+          if (combinedText) {
+            parts.push({ type: 'text', text: combinedText })
           }
 
           for (const img of m.images) {
@@ -200,7 +207,7 @@ export function useChat(options: UseChatOptions = {}) {
 
         return {
           role: m.role as 'user' | 'assistant' | 'system',
-          content: text,
+          content: m.role === 'user' ? combinedText : (m.llmContent || m.content),
         }
       })
   }
@@ -302,9 +309,14 @@ export function useChat(options: UseChatOptions = {}) {
   async function sendMessage(
     content: string,
     images?: string[],
-    llmContent?: string
+    llmContent?: string,
+    attachments?: ChatAttachment[]
   ): Promise<{ sessionId: string; userMessageId: string } | null> {
-    if (!content.trim() && (!images || images.length === 0)) {
+    if (
+      !content.trim() &&
+      (!images || images.length === 0) &&
+      (!attachments || attachments.length === 0)
+    ) {
       return null
     }
 
@@ -331,6 +343,7 @@ export function useChat(options: UseChatOptions = {}) {
         content, // UI display content
         llmContent: llmContent || undefined, // Full LLM content if different
         images,
+        attachments: attachments && attachments.length > 0 ? attachments : undefined,
       },
       targetSessionId
     )
@@ -357,13 +370,18 @@ export function useChat(options: UseChatOptions = {}) {
     agentOptions: {
       tabId: number
       images?: string[]
+      attachments?: ChatAttachment[]
       llmContent?: string
       driverKind?: BrowserDriverKind
       maxSteps?: number
       onConfirmAction?: (request: AgentConfirmRequest, signal: AbortSignal) => Promise<boolean>
     }
   ): Promise<{ sessionId: string; userMessageId: string } | null> {
-    if (!content.trim() && (!agentOptions.images || agentOptions.images.length === 0)) {
+    if (
+      !content.trim() &&
+      (!agentOptions.images || agentOptions.images.length === 0) &&
+      (!agentOptions.attachments || agentOptions.attachments.length === 0)
+    ) {
       return null
     }
 
@@ -387,6 +405,10 @@ export function useChat(options: UseChatOptions = {}) {
         content,
         llmContent: agentOptions.llmContent || undefined,
         images: agentOptions.images,
+        attachments:
+          agentOptions.attachments && agentOptions.attachments.length > 0
+            ? agentOptions.attachments
+            : undefined,
       },
       targetSessionId
     )

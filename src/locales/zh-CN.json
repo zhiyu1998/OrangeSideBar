@@ -96,6 +96,18 @@
   "chat": {
     "inputPlaceholder": "输入任何内容...（Enter 发送，Shift+Enter 换行）",
     "uploadPreview": "上传预览",
+    "attachments": {
+      "buttonTitle": "上传图片或 txt/md/代码/PDF 等文件（也支持 Ctrl+V 粘贴和拖拽）",
+      "dropHint": "松开鼠标以添加图片或文件附件",
+      "remove": "移除附件",
+      "truncated": "已截断",
+      "maxImages": "每条消息最多添加 {n} 张图片。",
+      "maxFiles": "每条消息最多添加 {n} 个文件附件。",
+      "unsupportedFile": "不支持的文件类型：{name}",
+      "fileTooLarge": "文件「{name}」超过了 {limit} 的大小限制。",
+      "readFailed": "读取文件失败：{name}",
+      "pdfEmpty": "PDF 文件「{name}」中未提取到文本内容。"
+    },
     "thinking": "深度思考",
     "generating": "生成中...",
     "selectModel": "选择模型",

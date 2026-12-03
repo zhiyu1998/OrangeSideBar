@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
-import { User, Bot, Copy, RotateCcw, ChevronDown, ChevronUp, Check } from 'lucide-vue-next'
+import { User, Bot, Copy, RotateCcw, ChevronDown, ChevronUp, Check, FileText } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import MarkdownRenderer from './MarkdownRenderer.vue'
 import AgentStepsBlock from './AgentStepsBlock.vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
-import type { AgentStep } from '@/types/chat'
+import type { AgentStep, ChatAttachment } from '@/types/chat'
+import { formatFileSize } from '@/lib/attachments'
 
 interface Props {
   id: string
@@ -20,6 +21,7 @@ interface Props {
   agentSteps?: AgentStep[]
   error?: string
   images?: string[]
+  attachments?: ChatAttachment[]
   isStreaming?: boolean
 }
 
@@ -223,6 +225,25 @@ onBeforeUnmount(() => {
         >
       </div>
 
+      <!-- File Attachments (for user messages) -->
+      <div v-if="attachments && attachments.length > 0" class="flex flex-wrap gap-1.5 mb-2">
+        <div
+          v-for="att in attachments"
+          :key="att.id"
+          class="inline-flex items-center gap-1.5 max-w-full rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs"
+        >
+          <FileText class="w-3.5 h-3.5 flex-shrink-0 text-primary" />
+          <span class="max-w-[180px] truncate font-medium" :title="att.name">{{ att.name }}</span>
+          <span class="flex-shrink-0 text-[11px] text-muted-foreground">{{ formatFileSize(att.size) }}</span>
+          <span
+            v-if="att.truncated"
+            class="flex-shrink-0 rounded bg-amber-500/15 px-1 text-[10px] text-amber-600 dark:text-amber-400"
+          >
+            {{ $t('chat.attachments.truncated') }}
+          </span>
+        </div>
+      </div>
+
       <!-- Thinking Process (for assistant with reasoning) -->
       <div v-if="hasThinking" class="mb-3">
         <div class="rounded-[22px] border border-slate-200/70 bg-[linear-gradient(180deg,rgba(250,251,255,0.94),rgba(245,247,252,0.90))] px-4 py-3 shadow-[0_10px_24px_rgba(148,163,184,0.10)] dark:border-slate-700/70 dark:bg-[linear-gradient(180deg,rgba(33,37,47,0.96),rgba(24,28,36,0.92))] dark:shadow-[0_12px_28px_rgba(2,6,23,0.35)]">
@@ -301,10 +322,10 @@ onBeforeUnmount(() => {
       <div v-if="error" class="text-sm text-destructive">
         {{ error }}
       </div>
-      <div v-else-if="isUser" class="text-sm whitespace-pre-wrap break-words">
+      <div v-else-if="isUser && content" class="text-sm whitespace-pre-wrap break-words">
         {{ content }}
       </div>
-      <MarkdownRenderer v-else :content="content" :is-streaming="isStreaming" />
+      <MarkdownRenderer v-else-if="!isUser" :content="content" :is-streaming="isStreaming" />
 
       <!-- Streaming Indicator -->
       <div v-if="isStreaming && !isUser" class="flex items-center gap-1 text-xs text-muted-foreground">

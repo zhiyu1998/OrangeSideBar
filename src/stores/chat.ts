@@ -119,7 +119,9 @@ export const useChatStore = defineStore('chat', () => {
     targetSession.messages.push(newMessage)
 
     if (message.role === 'user' && targetSession.messages.length === 1) {
-      targetSession.title = deriveSessionTitleFromMessage(message.content)
+      targetSession.title = deriveSessionTitleFromMessage(
+        message.content || message.attachments?.[0]?.name || ''
+      )
     }
 
     targetSession.updatedAt = Date.now()

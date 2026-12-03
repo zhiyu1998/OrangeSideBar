@@ -183,6 +183,7 @@ function handleRegenerate(messageId: string) {
           :agent-steps="message.agentSteps"
           :error="message.error"
           :images="message.images"
+          :attachments="message.attachments"
           :is-streaming="isStreaming && index === messages.length - 1 && message.role === 'assistant'"
           @copy="handleCopy"
           @regenerate="handleRegenerate"

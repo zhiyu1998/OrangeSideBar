@@ -13,12 +13,22 @@ export interface AgentStep {
   finishedAt?: number
 }
 
+export interface ChatAttachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  content: string
+  truncated?: boolean
+}
+
 export interface Message {
   id: string
   role: 'system' | 'user' | 'assistant'
   content: string // UI display content (may be placeholder for extracted content)
   llmContent?: string // Optional full content for LLM API (if different from display)
   images?: string[] // Base64 encoded images
+  attachments?: ChatAttachment[] // Text/document attachments
   thinking?: string // Reasoning content for thinking models
   thinkingStartedAt?: number
   thinkingFinishedAt?: number

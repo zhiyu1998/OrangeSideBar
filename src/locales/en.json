@@ -96,6 +96,18 @@
   "chat": {
     "inputPlaceholder": "Ask anything... (Enter to send, Shift+Enter for new line)",
     "uploadPreview": "Upload preview",
+    "attachments": {
+      "buttonTitle": "Attach images or text/code/PDF files (also supports Ctrl+V paste and drag & drop)",
+      "dropHint": "Drop images or files here to attach",
+      "remove": "Remove attachment",
+      "truncated": "Truncated",
+      "maxImages": "You can attach up to {n} images per message.",
+      "maxFiles": "You can attach up to {n} files per message.",
+      "unsupportedFile": "Unsupported file type: {name}",
+      "fileTooLarge": "File \"{name}\" exceeds the {limit} limit.",
+      "readFailed": "Failed to read file: {name}",
+      "pdfEmpty": "No extractable text found in PDF: {name}"
+    },
     "thinking": "Deep Thinking",
     "generating": "Generating...",
     "selectModel": "Select Model",

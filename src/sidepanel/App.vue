@@ -24,6 +24,7 @@ import {
 } from '@/lib/tabSessionMap'
 import { waitForStoreHydration } from '@/stores/plugins/chromeStorage'
 import type { ExtractedContent } from '@/lib/content/types'
+import type { ChatAttachment } from '@/types/chat'
 import type { ProviderId } from '@/types/provider'
 import { AppHeader, FeatureGrid, SessionHistoryPanel } from '@/components/layout'
 import { MessageList, InputGroup } from '@/components/chat'
@@ -369,9 +370,15 @@ function clearAllConfirmations() {
   pendingConfirmations.value = {}
 }
 
-async function handleSend(content: string, images?: string[], selectedTabs?: SelectedTab[]) {
+async function handleSend(
+  content: string,
+  images?: string[],
+  selectedTabs?: SelectedTab[],
+  attachments?: ChatAttachment[]
+) {
   let llmContent: string | undefined
   let displayContent = content
+  let hasTabContext = false
   
   if (selectedTabs && selectedTabs.length > 0) {
     const generation = getPageGeneration()
@@ -413,6 +420,7 @@ async function handleSend(content: string, images?: string[], selectedTabs?: Sel
     if (getPageGeneration() !== generation) return
 
     if (combinedContent) {
+      hasTabContext = true
       llmContent = `${content}\n\n${t('sidepanel.contextFromTabs', { n: tabsToProcess.length })}\n${combinedContent}`
       displayContent = `${content} ${t('sidepanel.contextBadge', { n: tabsToProcess.length })}`
     }
@@ -434,17 +442,18 @@ async function handleSend(content: string, images?: string[], selectedTabs?: Sel
     sent = await sendAgentMessage(displayContent, {
       tabId: targetTabId,
       images,
+      attachments,
       llmContent,
       driverKind: 'scripting',
       onConfirmAction: requestAgentConfirmation,
     })
   } else {
-    sent = await sendMessage(displayContent, images, llmContent)
+    sent = await sendMessage(displayContent, images, llmContent, attachments)
   }
 
-  // Cleanup: Find that user message and clear its voluminous llmContent
+  // Cleanup: Find that user message and clear its voluminous tab context
   // so subsequent turns don't carry the dead weight.
-  if (sent && llmContent) {
+  if (sent && hasTabContext && llmContent) {
     const sentSession = chatStore.getSession(sent.sessionId)
     const targetUserMsg = sentSession?.messages.find((m) => m.id === sent.userMessageId)
     if (targetUserMsg?.llmContent) {
@@ -841,6 +850,7 @@ onBeforeUnmount(() => {
       @update:agent-mode="uiStore.setAgentMode"
       @send="handleSend"
       @stop="handleStop"
+      @notice="(notice) => showActionNotice(notice.type, notice.text)"
     />
   </div>
 </template>
