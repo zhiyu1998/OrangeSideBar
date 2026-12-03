@@ -4,6 +4,14 @@ on:
   push:
     branches:
       - main
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+# 避免同时 push main 与 tag 时并发读写同一份 Draft Release
+concurrency:
+  group: release-manager
+  cancel-in-progress: false
 
 jobs:
   update-draft-release:
@@ -17,6 +25,7 @@ jobs:
           fetch-depth: 0
 
       - name: Extract commit messages
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           BEFORE="${{ github.event.before }}"
           AFTER="${{ github.event.after }}"
@@ -29,102 +38,170 @@ jobs:
             git log --reverse --pretty=format:"%h %s" "$BEFORE..$AFTER" > commit_message.txt
           fi
 
-      - name: Update Draft Release
+      - name: Update or Publish Release
         uses: actions/github-script@v6
         with:
-          github-token: ${{ secrets.MINE_TOKEN }} # 显式使用 GITHUB_TOKEN
+          github-token: ${{ secrets.MINE_TOKEN }} # 使用 PAT 以链式触发 release:published 工作流
           script: |
             const fs = require('fs');
-            // 读取本次 push 的全部 commit（每行: "<hash> <subject>"）
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const isTagPush = context.ref.startsWith('refs/tags/');
+
+            const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
+            let draftRelease = releases.data.find(r => r.draft);
+
+            const sortedPublished = releases.data
+              .filter(r => !r.draft)
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+            // 生成 Full Changelog 链接和 Contributors 列表
+            async function buildMeta(baseTag, headRef) {
+              let changelogContent = '';
+              let contributorsContent = '';
+              let commits = [];
+
+              if (!baseTag) {
+                try {
+                  const listed = await github.rest.repos.listCommits({
+                    owner,
+                    repo,
+                    sha: headRef,
+                    per_page: 30,
+                  });
+                  commits = listed.data.slice().reverse();
+                } catch (error) {
+                  console.log('Could not list commits:', error.message);
+                }
+              } else {
+                changelogContent = `\n\n**Full Changelog**: https://github.com/${owner}/${repo}/compare/${baseTag}...${headRef}`;
+                try {
+                  const comparison = await github.rest.repos.compareCommits({
+                    owner,
+                    repo,
+                    base: baseTag,
+                    head: headRef,
+                  });
+                  commits = comparison.data.commits || [];
+                } catch (error) {
+                  console.log('Could not compare commits:', error.message);
+                }
+              }
+
+              const contributors = new Set();
+              commits.forEach(commit => {
+                if (commit.author && commit.author.login) {
+                  contributors.add(commit.author.login);
+                }
+                if (commit.committer && commit.committer.login && commit.committer.login !== 'web-flow') {
+                  contributors.add(commit.committer.login);
+                }
+              });
+
+              if (contributors.size > 0) {
+                contributorsContent = '\n\n**Contributors:**\n' + Array.from(contributors).map(username => `@${username}`).join(', ');
+              }
+
+              return { changelogContent, contributorsContent, commits };
+            }
+
+            if (isTagPush) {
+              const tagName = context.ref.slice('refs/tags/'.length);
+              const existingPublished = sortedPublished.find(r => r.tag_name === tagName);
+              if (existingPublished) {
+                console.log(`Release for tag ${tagName} already published, skipping.`);
+                return;
+              }
+
+              const previousTag = sortedPublished.find(r => r.tag_name !== tagName)?.tag_name || null;
+              const { changelogContent, contributorsContent, commits } = await buildMeta(previousTag, tagName);
+
+              const commitLines = commits.map(c => {
+                const shortSha = c.sha.slice(0, 7);
+                const subject = (c.commit?.message || '').split('\n')[0].trim();
+                return `- ${shortSha} ${subject}`;
+              });
+
+              // 若 compareCommits 没拿到内容，兜底保留草稿里的提交列表
+              let finalCommitLines = commitLines;
+              if (finalCommitLines.length === 0 && draftRelease?.body) {
+                finalCommitLines = draftRelease.body.match(/^- [a-f0-9]+ .*$/gm) || [];
+              }
+
+              const changesSection = '### Changes:\n' + finalCommitLines.join('\n');
+              const body = changesSection + changelogContent + contributorsContent;
+
+              const displayTag = tagName.startsWith('v') ? tagName : `v${tagName}`;
+              const hasCustomDraftTitle =
+                draftRelease &&
+                draftRelease.name &&
+                draftRelease.name.trim() !== '' &&
+                draftRelease.name.trim() !== 'Next Release';
+              const releaseTitle = hasCustomDraftTitle ? draftRelease.name.trim() : `🌈 ${displayTag}`;
+
+              if (draftRelease) {
+                await github.rest.repos.updateRelease({
+                  owner,
+                  repo,
+                  release_id: draftRelease.id,
+                  tag_name: tagName,
+                  target_commitish: context.sha,
+                  name: releaseTitle,
+                  body,
+                  draft: false,
+                });
+                console.log(`Draft Release promoted and published as ${tagName}!`);
+              } else {
+                await github.rest.repos.createRelease({
+                  owner,
+                  repo,
+                  tag_name: tagName,
+                  target_commitish: context.sha,
+                  name: releaseTitle,
+                  body,
+                  draft: false,
+                });
+                console.log(`Created and published Release ${tagName}!`);
+              }
+              return;
+            }
+
+            // 普通 push 到 main：读取本次 push 的全部 commit 更新 Draft Release
             const newCommits = fs.readFileSync('commit_message.txt', 'utf-8')
               .split('\n')
               .map(line => line.trim())
               .filter(Boolean);
 
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-
-            const releases = await github.rest.repos.listReleases({ owner, repo });
-            let draftRelease = releases.data.find(r => r.draft);
-
-            // 生成 Full Changelog 链接和 Contributors 列表（基于上一个已发布 release）
-            async function buildMeta() {
-              let changelogContent = '';
-              let contributorsContent = '';
-
-              const sortedReleases = releases.data
-                .filter(r => !r.draft)
-                .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-              const previousTag = sortedReleases.length > 0 ? sortedReleases[0].tag_name : null;
-
-              if (!previousTag) return { changelogContent, contributorsContent };
-
-              changelogContent = `\n\n**Full Changelog**: https://github.com/${owner}/${repo}/compare/${previousTag}...HEAD`;
-
-              try {
-                const comparison = await github.rest.repos.compareCommits({
-                  owner,
-                  repo,
-                  base: previousTag,
-                  head: 'main'
-                });
-
-                const contributors = new Set();
-                comparison.data.commits.forEach(commit => {
-                  if (commit.author && commit.author.login) {
-                    contributors.add(commit.author.login);
-                  }
-                  if (commit.committer && commit.committer.login && commit.committer.login !== 'web-flow') {
-                    contributors.add(commit.committer.login);
-                  }
-                });
-
-                if (contributors.size > 0) {
-                  contributorsContent = '\n\n**Contributors:**\n' + Array.from(contributors).map(username => `@${username}`).join(', ');
-                }
-              } catch (error) {
-                console.log('Could not generate contributors list:', error.message);
-              }
-
-              return { changelogContent, contributorsContent };
-            }
-
-            const { changelogContent, contributorsContent } = await buildMeta();
+            const previousTag = sortedPublished.length > 0 ? sortedPublished[0].tag_name : null;
+            const { changelogContent, contributorsContent } = await buildMeta(previousTag, 'HEAD');
 
             if (!draftRelease) {
-              // 如果没有 Draft Release，则创建一个新的
               const changesSection = '### Changes:\n' + newCommits.map(c => `- ${c}`).join('\n');
               const newRelease = await github.rest.repos.createRelease({
                 owner,
                 repo,
-                tag_name: 'next-release', // 可修改为更有意义的 tag 名称
-                name: 'Next Release',    // Release 的标题
+                tag_name: 'next-release',
+                name: 'Next Release',
                 body: changesSection + changelogContent + contributorsContent,
                 draft: true,
               });
               draftRelease = newRelease.data;
             } else {
-              // 解析现有的 Draft Release 内容
               const existingBody = draftRelease.body || '';
-
-              // 提取变更列表部分（### Changes: 到第一个 ** 之前，或到文档末尾）
               const changesMatch = existingBody.match(/### Changes:[\s\S]*?(?=\n\n\*\*|$)/);
               let existingCommits;
               if (changesMatch) {
                 existingCommits = changesMatch[0].match(/^- [a-f0-9]+ .*$/gm) || [];
               } else {
-                // 如果没有找到 ### Changes 段，从整个 body 提取已有提交
                 existingCommits = existingBody.match(/^- [a-f0-9]+ .*$/gm) || [];
               }
 
-              // 收集已有提交的哈希，用于去重
               const existingHashes = new Set(
                 existingCommits
                   .map(commit => commit.match(/^- ([a-f0-9]+)/)?.[1])
                   .filter(Boolean)
               );
 
-              // 按时间顺序追加本次 push 的全部 commit（跳过已存在的）
               newCommits.forEach(commit => {
                 const hash = commit.match(/^([a-f0-9]+)/)?.[1];
                 if (hash && !existingHashes.has(hash)) {
@@ -132,10 +209,8 @@ jobs:
                 }
               });
 
-              // 组合成新的 body（使用重新生成的 Full Changelog 和 Contributors）
               const newBody = '### Changes:\n' + existingCommits.join('\n') + '\n' + changelogContent + contributorsContent;
 
-              // 更新 Draft Release
               await github.rest.repos.updateRelease({
                 owner,
                 repo,
