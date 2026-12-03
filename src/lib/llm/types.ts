@@ -27,6 +27,7 @@ export interface ToolCall {
   id: string
   name: string
   arguments: string
+  thoughtSignature?: string
 }
 
 /**

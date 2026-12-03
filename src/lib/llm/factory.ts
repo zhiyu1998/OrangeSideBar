@@ -7,6 +7,7 @@ import type { ApiSpec, ProviderId } from '@/types/provider'
 import type { BaseLLMProvider } from './base'
 import { OpenAIProvider } from './openai'
 import { AnthropicProvider } from './anthropic'
+import { GeminiProvider } from './gemini'
 import type { LLMProviderConfig } from './types'
 
 const OPENAI_COMPATIBLE_PROVIDERS: ProviderId[] = [
@@ -166,9 +167,11 @@ class LLMProviderFactory {
       // Create OpenAI-compatible provider for unregistered or custom providers
       const isCustom = String(providerId).startsWith('custom_')
       if (OPENAI_COMPATIBLE_PROVIDERS.includes(providerId) || isCustom) {
-        // Use Anthropic provider if specified, otherwise default to OpenAI
+        // Use Anthropic or Google provider if specified, otherwise default to OpenAI
         if (apiSpec === 'anthropic') {
           provider = new AnthropicProvider()
+        } else if (apiSpec === 'google') {
+          provider = new GeminiProvider()
         } else {
           provider = new OpenAIProvider()
         }

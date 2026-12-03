@@ -15,6 +15,7 @@ export interface BuiltInIconPreset {
 export const BUILTIN_PROVIDER_ICON_PRESETS: BuiltInIconPreset[] = [
   { id: 'openai', label: 'OpenAI', icon: PROVIDER_ICONS.openai },
   { id: 'anthropic', label: 'Claude', icon: PROVIDER_ICONS.anthropic },
+  { id: 'gemini', label: 'Gemini', icon: PROVIDER_ICONS.gemini },
   { id: 'deepseek', label: 'DeepSeek', icon: PROVIDER_ICONS.deepseek },
   { id: 'zhipu', label: 'GLM', icon: PROVIDER_ICONS.zhipu },
   { id: 'siliconflow', label: 'SiliconFlow', icon: PROVIDER_ICONS.siliconflow },

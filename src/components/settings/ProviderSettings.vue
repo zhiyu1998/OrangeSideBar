@@ -20,6 +20,7 @@ import {
 } from 'lucide-vue-next'
 import { useSettingsStore } from '@/stores/settings'
 import { llmFactory } from '@/lib/llm/factory'
+import { normalizeGeminiApiBase } from '@/lib/llm/gemini'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
@@ -138,7 +139,7 @@ const actualRequestUrl = computed(() => {
       if (customProvider.apiSpec === 'anthropic') {
         return `${cleanBaseUrl}/v1/messages`
       } else if (customProvider.apiSpec === 'google') {
-        return `${cleanBaseUrl}/v1beta/models`
+        return `${normalizeGeminiApiBase(baseUrl)}/models/{model}:streamGenerateContent`
       } else {
         // OpenAI spec - check request mode
         const mode = settingsStore.openAIRequestMode
@@ -182,9 +183,12 @@ function resolveProviderGuideUrl(rawBaseUrl: string): string {
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
       return ''
     }
+    if (parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com') {
+      return 'https://ai.google.dev/gemini-api/docs'
+    }
     const cleanPath = parsed.pathname
       .replace(/\/+$/, '')
-      .replace(/\/v1$/i, '')
+      .replace(/\/v1(?:alpha|beta\d*)?$/i, '')
       .replace(/\/+$/, '')
     return `${parsed.origin}${cleanPath}`
   } catch {

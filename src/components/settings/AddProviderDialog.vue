@@ -21,6 +21,7 @@ import {
 } from 'lucide-vue-next'
 import type { ApiSpec, CustomProvider } from '@/types/provider'
 import { BUILTIN_PROVIDER_ICON_PRESETS, fetchWebsiteIcon } from '@/lib/providerIcon'
+import { DEFAULT_GEMINI_BASE_URL } from '@/lib/llm/gemini'
 import { t } from '@/locales'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 
@@ -45,16 +46,16 @@ let iconFetchSeq = 0
 const specs = [
   { id: 'openai', name: 'OpenAI', descriptionKey: 'settings.addProvider.specOpenaiDesc', icon: Globe, enabled: true },
   { id: 'anthropic', name: 'Claude', descriptionKey: 'settings.addProvider.specAnthropicDesc', icon: Bot, enabled: true },
-  { id: 'google', name: 'Google', descriptionKey: 'settings.addProvider.specGoogleDesc', icon: Cpu, enabled: false },
+  { id: 'google', name: 'Google', descriptionKey: 'settings.addProvider.specGoogleDesc', icon: Cpu, enabled: true },
 ]
 
 function handleSelectSpec(specId: ApiSpec) {
-  if (specId === 'google') return
   selectedSpec.value = specId
   
   // Set default base URL based on spec
   if (specId === 'openai') baseUrl.value = 'https://api.openai.com/v1'
   if (specId === 'anthropic') baseUrl.value = 'https://api.anthropic.com'
+  if (specId === 'google') baseUrl.value = DEFAULT_GEMINI_BASE_URL
   
   step.value = 2
 }
@@ -200,7 +201,7 @@ function handleSave() {
               <div class="relative group">
                 <Input 
                   v-model="baseUrl"
-                  placeholder="https://your-api.com/v1"
+                  :placeholder="selectedSpec === 'google' ? 'https://generativelanguage.googleapis.com' : selectedSpec === 'anthropic' ? 'https://api.anthropic.com' : 'https://your-api.com/v1'"
                   class="h-9 bg-background border-border/70 focus-visible:ring-2 focus-visible:ring-primary/20 transition-colors rounded-lg text-xs pr-9"
                 />
                 <LinkIcon class="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/40 pointer-events-none" />
