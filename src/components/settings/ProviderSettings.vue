@@ -164,6 +164,41 @@ const actualRequestUrl = computed(() => {
   return `${cleanBaseUrl}${providerInfo.apiPath}`
 })
 
+function resolveProviderGuideUrl(rawBaseUrl: string): string {
+  const trimmed = rawBaseUrl.trim()
+  if (!trimmed) return ''
+
+  let candidate = trimmed
+  if (/^https?:\/\//i.test(candidate)) {
+    // keep as-is
+  } else if (/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(candidate) || /^(?:javascript|data|vbscript|blob|file):/i.test(candidate)) {
+    return ''
+  } else {
+    candidate = `https://${candidate}`
+  }
+
+  try {
+    const parsed = new URL(candidate)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return ''
+    }
+    const cleanPath = parsed.pathname
+      .replace(/\/+$/, '')
+      .replace(/\/v1$/i, '')
+      .replace(/\/+$/, '')
+    return `${parsed.origin}${cleanPath}`
+  } catch {
+    return ''
+  }
+}
+
+const guideUrl = computed(() => {
+  if (!selectedProvider.value) return ''
+  const config = settingsStore.getProviderConfig(selectedProviderId.value)
+  const baseUrl = config.baseUrl || selectedProvider.value.defaultBaseUrl
+  return resolveProviderGuideUrl(baseUrl)
+})
+
 function toggleShowApiKey(providerId: ProviderId) {
   showApiKey.value[providerId] = !showApiKey.value[providerId]
 }
@@ -600,7 +635,14 @@ watch(onlyFreeModels, () => {
               <h3 v-else class="text-sm font-semibold tracking-tight text-foreground truncate">{{ selectedProvider.name }}</h3>
             </div>
           </div>
-          <a href="#" class="text-[11px] font-medium text-primary flex items-center gap-1 hover:underline decoration-1 underline-offset-4 flex-shrink-0">
+          <a
+            v-if="guideUrl"
+            :href="guideUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            :title="guideUrl"
+            class="text-[11px] font-medium text-primary flex items-center gap-1 hover:underline decoration-1 underline-offset-4 flex-shrink-0"
+          >
             {{ $t('settings.providers.guide') }} <ExternalLink class="h-3 w-3" />
           </a>
         </div>
