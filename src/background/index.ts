@@ -181,6 +181,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 // Handle messages from content scripts and side panel
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.target === 'devtools-network') {
+    return
+  }
+
   switch (message.action) {
     case 'GET_TAB_INFO':
       handleGetTabInfo(sendResponse)

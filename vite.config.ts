@@ -20,6 +20,7 @@ export default defineConfig({
         sidepanel: path.resolve(__dirname, 'src/sidepanel/index.html'),
         settings: path.resolve(__dirname, 'src/settings/index.html'),
         offscreen: path.resolve(__dirname, 'src/offscreen/index.html'),
+        devtools: path.resolve(__dirname, 'src/devtools/index.html'),
       },
     },
   },

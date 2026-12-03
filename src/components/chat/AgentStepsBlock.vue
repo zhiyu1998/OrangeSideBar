@@ -62,6 +62,14 @@ function formatArgs(args: Record<string, unknown>): string {
   if (typeof args.url === 'string') parts.push(args.url)
   if (typeof args.action === 'string') parts.push(args.action)
   if (args.ms !== undefined) parts.push(`${String(args.ms)}ms`)
+  if (typeof args.request_id === 'string') parts.push(args.request_id)
+  if (typeof args.method === 'string') parts.push(args.method.toUpperCase())
+  if (typeof args.status_filter === 'string') parts.push(args.status_filter)
+  if (typeof args.resource_type === 'string') parts.push(args.resource_type)
+  if (typeof args.url_filter === 'string') {
+    const snippet = args.url_filter.length > 28 ? `${args.url_filter.slice(0, 28)}...` : args.url_filter
+    parts.push(`"${snippet}"`)
+  }
   return parts.join(' · ')
 }
 </script>

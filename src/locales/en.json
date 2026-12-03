@@ -160,7 +160,9 @@
         "select_option": "Select option",
         "navigate": "Navigate",
         "extract_text": "Extract text",
-        "wait": "Wait"
+        "wait": "Wait",
+        "list_network_requests": "List network requests",
+        "get_network_request_detail": "Inspect network request"
       }
     }
   },

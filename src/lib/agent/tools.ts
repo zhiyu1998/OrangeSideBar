@@ -1,4 +1,10 @@
 import type { ToolDefinition } from '@/lib/llm/types'
+import {
+  formatNetworkDetailForLLM,
+  formatNetworkListForLLM,
+  getDevToolsNetworkRequestDetail,
+  listDevToolsNetworkRequests,
+} from './network'
 import type {
   BrowserDriver,
   NavigateAction,
@@ -179,6 +185,61 @@ export const AGENT_TOOLS: ToolDefinition[] = [
           description: 'Duration in milliseconds (default 1000, range 100-5000).',
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_network_requests',
+    description:
+      'List network requests captured by the Chrome DevTools Network panel for the active tab. Requires DevTools (F12) to be open on that tab. Static assets (images, fonts, CSS, media) are hidden by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url_filter: {
+          type: 'string',
+          description: 'Case-insensitive substring to filter request URLs.',
+        },
+        method: {
+          type: 'string',
+          description: 'HTTP method filter such as GET, POST, PUT, DELETE.',
+        },
+        status_filter: {
+          type: 'string',
+          description: 'Status filter: exact code (e.g. "200", "404"), class ("2xx", "4xx", "5xx"), or "error" (status 0 or >= 400).',
+        },
+        resource_type: {
+          type: 'string',
+          description: 'Resource type filter such as xhr, fetch, document, script, stylesheet, image, font, media, websocket.',
+        },
+        include_static: {
+          type: 'boolean',
+          description: 'Whether to include static assets (image, font, stylesheet, media). Default false.',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of recent requests to return (default 30, max 100).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_network_request_detail',
+    description:
+      'Inspect full details of a specific captured network request returned by list_network_requests, including query parameters, headers, request body, timings, and response body. Sensitive headers (Cookie, Authorization, API keys) are redacted by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        request_id: {
+          type: 'string',
+          description: 'Request ID returned by list_network_requests (e.g. "req_12").',
+        },
+        max_body_chars: {
+          type: 'integer',
+          description: 'Maximum characters per request/response body to return (default 8000, range 500-30000).',
+        },
+      },
+      required: ['request_id'],
       additionalProperties: false,
     },
   },
@@ -442,6 +503,47 @@ export async function executeAgentTool(
           ok: res.ok,
           text: res.message,
           summary: res.message,
+        }
+      }
+
+      case 'list_network_requests': {
+        const res = await listDevToolsNetworkRequests(tabId, {
+          urlFilter: typeof args.url_filter === 'string' ? args.url_filter : undefined,
+          method: typeof args.method === 'string' ? args.method : undefined,
+          statusFilter: typeof args.status_filter === 'string' ? args.status_filter : undefined,
+          resourceType: typeof args.resource_type === 'string' ? args.resource_type : undefined,
+          includeStatic: typeof args.include_static === 'boolean' ? args.include_static : false,
+          limit: asInteger(args.limit),
+        })
+        return {
+          ok: res.ok,
+          text: formatNetworkListForLLM(res),
+          summary: res.ok
+            ? `Matched ${res.requests.length} / ${res.totalCaptured} requests`
+            : 'DevTools not open',
+        }
+      }
+
+      case 'get_network_request_detail': {
+        const requestId = typeof args.request_id === 'string' ? args.request_id.trim() : ''
+        if (!requestId) {
+          return {
+            ok: false,
+            text: 'Error: get_network_request_detail requires a non-empty "request_id".',
+            summary: 'Missing request_id',
+          }
+        }
+        const res = await getDevToolsNetworkRequestDetail(tabId, {
+          requestId,
+          maxBodyChars: asInteger(args.max_body_chars),
+          includeSensitiveHeaders: false,
+        })
+        return {
+          ok: res.ok,
+          text: formatNetworkDetailForLLM(res),
+          summary: res.ok
+            ? `${res.detail.method} ${res.detail.status} (${res.detail.id})`
+            : res.error,
         }
       }
 

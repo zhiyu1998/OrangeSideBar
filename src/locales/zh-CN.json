@@ -160,7 +160,9 @@
         "select_option": "选择下拉项",
         "navigate": "页面导航",
         "extract_text": "提取文本",
-        "wait": "等待"
+        "wait": "等待",
+        "list_network_requests": "查看网络请求",
+        "get_network_request_detail": "查看请求详情"
       }
     }
   },
