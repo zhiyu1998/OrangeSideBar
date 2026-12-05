@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Copy, Download, ExternalLink, RefreshCcw } from 'lucide-vue-next'
+import { Check, Copy, Download, ExternalLink, RefreshCcw } from 'lucide-vue-next'
 import type { Message } from '@/types/chat'
 import { t } from '@/locales'
 import ConversationShareCard from './ConversationShareCard.vue'
@@ -32,6 +32,8 @@ const error = ref<string | null>(null)
 const imageBlob = ref<Blob | null>(null)
 const imageUrl = ref<string>('')
 const generatedAt = ref<number>(Date.now())
+const copied = ref(false)
+let copiedTimer: number | null = null
 
 const canUseClipboardImage = computed(() => {
   return typeof window !== 'undefined'
@@ -40,7 +42,16 @@ const canUseClipboardImage = computed(() => {
     && typeof navigator.clipboard.write === 'function'
 })
 
+function clearCopiedState() {
+  if (copiedTimer !== null) {
+    window.clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
+  copied.value = false
+}
+
 function cleanup() {
+  clearCopiedState()
   error.value = null
   imageBlob.value = null
   if (imageUrl.value) {
@@ -138,9 +149,16 @@ async function copyPng() {
     return
   }
 
+  error.value = null
   try {
     const ClipboardItemCtor = (window as any).ClipboardItem
     await navigator.clipboard.write([new ClipboardItemCtor({ 'image/png': imageBlob.value })])
+    clearCopiedState()
+    copied.value = true
+    copiedTimer = window.setTimeout(() => {
+      copied.value = false
+      copiedTimer = null
+    }, 2000)
   } catch (e) {
     const message = e instanceof Error ? e.message : t('share.copyFailed')
     error.value = message
@@ -169,50 +187,54 @@ onBeforeUnmount(() => {
 
 <template>
   <Dialog :open="open" @update:open="setOpen">
-    <DialogContent class="sm:max-w-[520px] p-0 overflow-hidden">
-      <div class="p-6 space-y-4">
+    <DialogContent class="sm:max-w-[520px] max-h-[calc(100vh-2rem)] flex flex-col gap-0 p-0 overflow-hidden">
+      <div class="px-6 pt-6 pb-4 pr-12 shrink-0">
         <DialogHeader>
           <DialogTitle>{{ $t('share.title') }}</DialogTitle>
           <DialogDescription>
             {{ $t('share.description') }}
           </DialogDescription>
         </DialogHeader>
+      </div>
 
+      <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
         <div v-if="isGenerating" class="rounded-xl border bg-muted/30 p-4 text-sm text-muted-foreground">
           {{ $t('share.generating') }}
         </div>
 
         <div v-else-if="imageUrl" class="rounded-xl border bg-muted/10 p-2">
-          <img :src="imageUrl" :alt="$t('share.previewAlt')" class="w-full rounded-lg">
-        </div>
-
-        <div v-if="error" class="text-sm text-destructive">
-          {{ error }}
+          <img :src="imageUrl" :alt="$t('share.previewAlt')" class="w-full h-auto rounded-lg block">
         </div>
       </div>
 
-      <DialogFooter class="p-4 border-t gap-2">
+      <div v-if="error" class="px-6 pb-3 shrink-0 text-sm text-destructive">
+        {{ error }}
+      </div>
+
+      <DialogFooter class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 p-4 border-t">
         <Button variant="ghost" class="gap-2" :disabled="isGenerating" @click="generateImage">
           <RefreshCcw class="h-4 w-4" />
           {{ $t('common.regenerate') }}
         </Button>
-        <div class="flex-1" />
-        <Button variant="ghost" class="gap-2" :disabled="!imageUrl || isGenerating" @click="openInNewTab">
-          <ExternalLink class="h-4 w-4" />
-          {{ $t('common.open') }}
-        </Button>
-        <Button variant="ghost" class="gap-2" :disabled="!imageUrl || isGenerating" @click="downloadPng">
-          <Download class="h-4 w-4" />
-          {{ $t('common.download') }}
-        </Button>
-        <Button class="gap-2" :disabled="!imageUrl || isGenerating || !canUseClipboardImage" @click="copyPng">
-          <Copy class="h-4 w-4" />
-          {{ $t('common.copy') }}
-        </Button>
+        <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
+          <Button variant="ghost" class="gap-2" :disabled="!imageUrl || isGenerating" @click="openInNewTab">
+            <ExternalLink class="h-4 w-4" />
+            {{ $t('common.open') }}
+          </Button>
+          <Button variant="ghost" class="gap-2" :disabled="!imageUrl || isGenerating" @click="downloadPng">
+            <Download class="h-4 w-4" />
+            {{ $t('common.download') }}
+          </Button>
+          <Button class="gap-2" :disabled="!imageUrl || isGenerating || !canUseClipboardImage" @click="copyPng">
+            <Check v-if="copied" class="h-4 w-4" />
+            <Copy v-else class="h-4 w-4" />
+            {{ copied ? $t('common.copied') : $t('common.copy') }}
+          </Button>
+        </div>
       </DialogFooter>
 
       <!-- Offscreen capture node -->
-      <div class="fixed left-[-10000px] top-0">
+      <div class="fixed left-[-10000px] top-0 pointer-events-none" aria-hidden="true">
         <div
           ref="captureRef"
           class="w-[720px]"

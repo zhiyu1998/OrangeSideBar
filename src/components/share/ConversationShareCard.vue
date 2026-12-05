@@ -114,14 +114,6 @@ function formatTimestamp(ts?: number) {
                 {{ m.content }}
               </div>
               <MarkdownRenderer v-else-if="m.role === 'assistant'" :content="m.content" :theme="'light'" />
-
-              <div
-                v-if="m.thinking"
-                class="mt-2 rounded-lg border border-dashed px-3 py-2 text-xs whitespace-pre-wrap"
-                style="background-color: rgba(31, 41, 55, 0.03); border-color: rgba(31, 41, 55, 0.18); color: rgba(31, 41, 55, 0.7);"
-              >
-                {{ m.thinking }}
-              </div>
             </div>
           </div>
         </div>
