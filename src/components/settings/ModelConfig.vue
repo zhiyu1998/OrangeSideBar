@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { RotateCcw, RefreshCw, Sliders } from 'lucide-vue-next'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { RotateCcw, RefreshCw, Sliders, Sparkles, ExternalLink, AlertTriangle, CheckCircle2 } from 'lucide-vue-next'
 import { useSettingsStore } from '@/stores/settings'
 import { llmFactory } from '@/lib/llm/factory'
+import {
+  isCatalogStale,
+  loadModelsDevCatalog,
+  subscribeModelsDevCatalog,
+  syncModelsDevCatalog,
+  type ModelsDevCatalog,
+} from '@/lib/llm/modelsDevCatalog'
+import {
+  formatCompactTokens,
+  formatTokenCount,
+  resolveModelLimits,
+} from '@/lib/llm/modelLimits'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
   SelectContent,
@@ -19,7 +32,7 @@ import {
 } from '@/components/ui/select'
 import type { ModelInfo } from '@/lib/llm/types'
 import type { ProviderId } from '@/types/provider'
-import { t } from '@/locales'
+import { getAppLocale, t } from '@/locales'
 
 const settingsStore = useSettingsStore()
 
@@ -32,6 +45,62 @@ const MAX_TOKENS_LIMIT = 10000000
 // Model fetching state
 const isLoadingModels = ref(false)
 const modelsByProvider = ref<Record<string, ModelInfo[]>>({})
+
+// models.dev catalog state
+const catalog = ref<ModelsDevCatalog | null>(null)
+const isSyncingCatalog = ref(false)
+const catalogSyncError = ref<string | null>(null)
+let unsubscribeCatalog: (() => void) | null = null
+
+const autoAdapt = computed(() => settingsStore.autoAdaptModelLimits)
+
+const currentModelInfo = computed<ModelInfo | null>(() => {
+  if (!defaultModel.value) return null
+  if (defaultModelProviderId.value) {
+    const providerList =
+      modelsByProvider.value[defaultModelProviderId.value] ||
+      settingsStore.getProviderModels(defaultModelProviderId.value)
+    const hit = providerList.find((model) => model.id === defaultModel.value)
+    if (hit) return hit
+  }
+  return settingsStore.allCachedModels.find((model) => model.id === defaultModel.value) ?? null
+})
+
+const resolvedLimits = computed(() => {
+  const providerId = defaultModelProviderId.value
+  const providerConfig = providerId ? settingsStore.getProviderConfig(providerId) : undefined
+  const apiSpec = providerId ? settingsStore.getProviderApiSpec(providerId) : undefined
+
+  return resolveModelLimits({
+    modelId: defaultModel.value,
+    providerId,
+    baseUrl: providerConfig?.baseUrl,
+    apiSpec,
+    modelInfo: currentModelInfo.value,
+    catalog: catalog.value,
+  })
+})
+
+const manualExceedsOutput = computed(() => {
+  return !autoAdapt.value && !!resolvedLimits.value.output && params.value.maxTokens > resolvedLimits.value.output
+})
+
+const effectiveDisplayedMaxTokens = computed(() => {
+  if (autoAdapt.value && resolvedLimits.value.output) {
+    return resolvedLimits.value.output
+  }
+  return params.value.maxTokens
+})
+
+const catalogSyncedTimeLabel = computed(() => {
+  if (!catalog.value?.fetchedAt) return ''
+  return new Intl.DateTimeFormat(getAppLocale(), {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(catalog.value.fetchedAt))
+})
 
 interface ParamConfig {
   key: keyof typeof params.value
@@ -115,6 +184,26 @@ function resetParams() {
   settingsStore.resetModelParameters()
 }
 
+function applyModelOutputLimit() {
+  if (resolvedLimits.value.output) {
+    updateParam('maxTokens', resolvedLimits.value.output)
+  }
+}
+
+async function syncCatalog(force = false) {
+  if (isSyncingCatalog.value) return
+  isSyncingCatalog.value = true
+  catalogSyncError.value = null
+  try {
+    const result = await syncModelsDevCatalog({ force })
+    catalog.value = result.catalog
+  } catch (error) {
+    catalogSyncError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    isSyncingCatalog.value = false
+  }
+}
+
 function selectModel(value: string | number | bigint | Record<string, unknown> | null) {
   if (typeof value !== 'string') return
 
@@ -166,8 +255,21 @@ async function fetchModels() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   fetchModels()
+  unsubscribeCatalog = subscribeModelsDevCatalog((next) => {
+    catalog.value = next
+  })
+  const loaded = await loadModelsDevCatalog()
+  catalog.value = loaded
+  if (!loaded || isCatalogStale(loaded)) {
+    void syncCatalog(false)
+  }
+})
+
+onBeforeUnmount(() => {
+  unsubscribeCatalog?.()
+  unsubscribeCatalog = null
 })
 </script>
 
@@ -257,13 +359,144 @@ onMounted(() => {
             :key="config.key"
             class="space-y-3"
           >
+            <!-- Adaptive model limits panel placed right before maxTokens -->
+            <div
+              v-if="config.key === 'maxTokens'"
+              class="rounded-lg border bg-background/50 p-3.5 space-y-3"
+            >
+              <div class="flex items-start justify-between gap-4">
+                <div class="space-y-0.5">
+                  <div class="flex items-center gap-1.5">
+                    <Sparkles class="h-3.5 w-3.5 text-orange-500" />
+                    <Label for="autoAdaptLimits" class="text-xs font-semibold">
+                      {{ $t('settings.modelConfig.autoAdaptLimits') }}
+                    </Label>
+                  </div>
+                  <p class="text-[11px] text-muted-foreground leading-relaxed">
+                    {{ $t('settings.modelConfig.autoAdaptLimitsDesc') }}
+                  </p>
+                </div>
+                <Switch
+                  id="autoAdaptLimits"
+                  :model-value="autoAdapt"
+                  @update:model-value="(val) => settingsStore.setAutoAdaptModelLimits(Boolean(val))"
+                />
+              </div>
+
+              <!-- Current model context / output preview -->
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                  <div class="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1">
+                    <span class="text-muted-foreground">{{ $t('settings.modelConfig.modelContext') }}:</span>
+                    <span class="font-semibold tabular-nums">
+                      {{
+                        resolvedLimits.context
+                          ? `${formatCompactTokens(resolvedLimits.context)} (${formatTokenCount(resolvedLimits.context)})`
+                          : $t('settings.modelConfig.limitUnknown')
+                      }}
+                    </span>
+                  </div>
+                  <div class="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1">
+                    <span class="text-muted-foreground">{{ $t('settings.modelConfig.modelOutput') }}:</span>
+                    <span class="font-semibold tabular-nums">
+                      {{
+                        resolvedLimits.output
+                          ? `${formatCompactTokens(resolvedLimits.output)} (${formatTokenCount(resolvedLimits.output)})`
+                          : $t('settings.modelConfig.limitUnknown')
+                      }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <Badge
+                    v-if="resolvedLimits.source === 'models.dev' && resolvedLimits.matchedProvider && resolvedLimits.matchedModelId"
+                    variant="secondary"
+                    class="text-[10px] gap-1 max-w-[240px]"
+                    :title="`${resolvedLimits.matchedProvider}/${resolvedLimits.matchedModelId}`"
+                  >
+                    <CheckCircle2 class="h-3 w-3 text-emerald-500 shrink-0" />
+                    <span class="truncate">
+                      {{ $t('settings.modelConfig.limitSourceModelsDev', { target: `${resolvedLimits.matchedProvider}/${resolvedLimits.matchedModelId}` }) }}
+                    </span>
+                  </Badge>
+                  <Badge
+                    v-else-if="resolvedLimits.source === 'provider_api'"
+                    variant="secondary"
+                    class="text-[10px] gap-1"
+                  >
+                    <CheckCircle2 class="h-3 w-3 text-emerald-500 shrink-0" />
+                    <span>{{ $t('settings.modelConfig.limitSourceProviderApi') }}</span>
+                  </Badge>
+                  <span v-else class="text-[11px] text-muted-foreground">
+                    {{ $t('settings.modelConfig.limitUnmatchedHint') }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- models.dev sync status bar -->
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-[11px]">
+                <div class="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <span v-if="isSyncingCatalog">{{ $t('settings.modelConfig.catalogSyncing') }}</span>
+                  <span v-else-if="catalogSyncError" class="text-destructive">
+                    {{ $t('settings.modelConfig.catalogSyncFailed', { error: catalogSyncError }) }}
+                  </span>
+                  <span v-else-if="catalog">
+                    {{
+                      $t('settings.modelConfig.catalogSyncedSummary', {
+                        count: catalog.modelCount.toLocaleString(),
+                        time: catalogSyncedTimeLabel,
+                      })
+                    }}
+                  </span>
+                  <span v-else>{{ $t('settings.modelConfig.catalogNotSynced') }}</span>
+
+                  <a
+                    href="https://models.dev/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  >
+                    <span>models.dev</span>
+                    <ExternalLink class="h-2.5 w-2.5" />
+                  </a>
+                </div>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-6 px-2 text-[11px]"
+                  :disabled="isSyncingCatalog"
+                  @click="syncCatalog(true)"
+                >
+                  <RefreshCw :class="['mr-1 h-3 w-3', isSyncingCatalog ? 'animate-spin' : '']" />
+                  {{ $t('settings.modelConfig.catalogSyncNow') }}
+                </Button>
+              </div>
+            </div>
+
             <div class="flex items-center justify-between gap-4">
               <div class="space-y-0.5">
-                <Label :for="config.key" class="text-xs font-semibold">{{ $t(config.labelKey) }}</Label>
-                <p class="text-[11px] text-muted-foreground pr-4">{{ $t(config.descriptionKey) }}</p>
+                <Label :for="config.key" class="text-xs font-semibold">
+                  {{ config.key === 'maxTokens' && autoAdapt ? $t('settings.modelConfig.fallbackMaxTokens') : $t(config.labelKey) }}
+                </Label>
+                <p class="text-[11px] text-muted-foreground pr-4">
+                  {{ config.key === 'maxTokens' && autoAdapt ? $t('settings.modelConfig.fallbackMaxTokensDesc') : $t(config.descriptionKey) }}
+                </p>
               </div>
-              <div class="bg-background/80 border rounded px-2 py-0.5 min-w-[2.75rem] text-center">
-                <span class="text-xs font-semibold tabular-nums">{{ params[config.key] }}</span>
+              <div class="flex items-center gap-1.5">
+                <Badge
+                  v-if="config.key === 'maxTokens' && autoAdapt && resolvedLimits.output"
+                  variant="secondary"
+                  class="text-[10px]"
+                >
+                  {{ $t('settings.modelConfig.limitActive') }}
+                </Badge>
+                <div class="bg-background/80 border rounded px-2 py-0.5 min-w-[2.75rem] text-center">
+                  <span class="text-xs font-semibold tabular-nums">
+                    {{ config.key === 'maxTokens' ? effectiveDisplayedMaxTokens.toLocaleString() : params[config.key] }}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -318,6 +551,33 @@ onMounted(() => {
                     </SelectGroup>
                   </SelectContent>
                 </Select>
+              </div>
+              <div
+                v-if="config.key === 'maxTokens' && manualExceedsOutput && resolvedLimits.output"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+              >
+                <div class="flex items-center gap-1.5">
+                  <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {{
+                      $t('settings.modelConfig.manualExceedsOutputWarning', {
+                        limit: formatTokenCount(resolvedLimits.output),
+                      })
+                    }}
+                  </span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] border-amber-500/40 hover:bg-amber-500/20"
+                  @click="applyModelOutputLimit"
+                >
+                  {{
+                    $t('settings.modelConfig.applyModelOutputLimit', {
+                      limit: formatCompactTokens(resolvedLimits.output),
+                    })
+                  }}
+                </Button>
               </div>
               <Input
                 v-else

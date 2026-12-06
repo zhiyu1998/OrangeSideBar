@@ -725,13 +725,45 @@ export class OpenAIProvider extends BaseLLMProvider {
     try {
       const response = await client.models.list()
 
-      const apiModels: ModelInfo[] = response.data.map((model) => ({
-        id: model.id,
-        name: model.id,
-        providerId: this.providerId,
-        supportsVision: this.supportsVision(model.id),
-        isThinkingModel: this.supportsThinking(model.id),
-      }))
+      const pickPositiveNumber = (...values: unknown[]): number | undefined => {
+        for (const value of values) {
+          if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+            return Math.floor(value)
+          }
+        }
+        return undefined
+      }
+
+      const apiModels: ModelInfo[] = response.data.map((model) => {
+        const raw = model as unknown as Record<string, unknown>
+        const topProvider =
+          raw.top_provider && typeof raw.top_provider === 'object'
+            ? (raw.top_provider as Record<string, unknown>)
+            : undefined
+
+        const contextLength = pickPositiveNumber(
+          raw.context_length,
+          raw.context_window,
+          raw.max_context_length,
+          raw.input_token_limit,
+          topProvider?.context_length
+        )
+        const maxOutputTokens = pickPositiveNumber(
+          raw.max_output_tokens,
+          raw.max_completion_tokens,
+          topProvider?.max_completion_tokens
+        )
+
+        return {
+          id: model.id,
+          name: model.id,
+          providerId: this.providerId,
+          ...(contextLength !== undefined ? { contextLength } : {}),
+          ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+          supportsVision: this.supportsVision(model.id),
+          isThinkingModel: this.supportsThinking(model.id),
+        }
+      })
 
       // Zhipu's /models can return a limited subset depending on account/availability.
       // Merge the known official list so users can still select other supported models.

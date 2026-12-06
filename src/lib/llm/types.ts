@@ -97,6 +97,7 @@ export interface ModelInfo {
   name: string
   providerId: ProviderId
   contextLength?: number
+  maxOutputTokens?: number
   isThinkingModel?: boolean
   supportsVision?: boolean
 }

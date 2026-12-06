@@ -96,6 +96,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const defaultModelProviderId = ref<ProviderId | null>('openai')
   const currentPromptMode = ref<PromptMode>('default')
   const modelParameters = ref<ModelParameters>({ ...DEFAULT_MODEL_PARAMS })
+  const autoAdaptModelLimits = ref<boolean>(true)
   const reasoningEffort = ref<ReasoningEffort>('auto')
   const openAIRequestMode = ref<OpenAIRequestMode>('chat_completions')
   const providers = ref<Record<ProviderId, ProviderConfig>>(
@@ -214,6 +215,10 @@ export const useSettingsStore = defineStore('settings', () => {
     Object.assign(modelParameters.value, params)
   }
 
+  function setAutoAdaptModelLimits(enabled: boolean) {
+    autoAdaptModelLimits.value = enabled
+  }
+
   function setReasoningEffort(value: ReasoningEffort) {
     reasoningEffort.value = value
   }
@@ -224,6 +229,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function resetModelParameters() {
     modelParameters.value = { ...DEFAULT_MODEL_PARAMS }
+    autoAdaptModelLimits.value = true
   }
 
   function getProviderConfig(providerId: ProviderId): ProviderConfig {
@@ -603,6 +609,7 @@ export const useSettingsStore = defineStore('settings', () => {
     defaultModelProviderId,
     currentPromptMode,
     modelParameters,
+    autoAdaptModelLimits,
     reasoningEffort,
     openAIRequestMode,
     providers,
@@ -629,6 +636,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setDefaultModel,
     setPromptMode,
     updateModelParameters,
+    setAutoAdaptModelLimits,
     setReasoningEffort,
     setOpenAIRequestMode,
     resetModelParameters,

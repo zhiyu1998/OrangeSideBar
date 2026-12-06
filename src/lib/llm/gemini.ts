@@ -114,6 +114,7 @@ interface GeminiModelEntry {
   displayName?: string
   display_name?: string
   inputTokenLimit?: number
+  outputTokenLimit?: number
   supportedGenerationMethods?: string[]
 }
 
@@ -1086,8 +1087,11 @@ export class GeminiProvider extends BaseLLMProvider {
           id,
           name: displayName || id,
           providerId: this.providerId,
-          ...(typeof entry.inputTokenLimit === 'number'
+          ...(typeof entry.inputTokenLimit === 'number' && entry.inputTokenLimit > 0
             ? { contextLength: entry.inputTokenLimit }
+            : {}),
+          ...(typeof entry.outputTokenLimit === 'number' && entry.outputTokenLimit > 0
+            ? { maxOutputTokens: entry.outputTokenLimit }
             : {}),
           supportsVision: this.supportsVision(id),
           isThinkingModel: this.supportsThinking(id),

@@ -31,6 +31,8 @@ import { MessageList, InputGroup } from '@/components/chat'
 import ShareImageDialog from '@/components/share/ShareImageDialog.vue'
 import { PROVIDER_ICONS } from '@/assets/icons/providerIcons'
 import { detectProvider } from '@/constants/providers'
+import { ensureModelsDevCatalog } from '@/lib/llm/modelsDevCatalog'
+import { getAdaptiveContentCharBudget, resolveModelLimits } from '@/lib/llm/modelLimits'
 import { useLocaleSync } from '@/locales/sync'
 import { t } from '@/locales'
 import {
@@ -207,8 +209,10 @@ async function handleSummary() {
 
   const normalizedContent = content?.trim()
   if (normalizedContent) {
-    const truncatedContent = normalizedContent.length > 15000
-      ? normalizedContent.slice(0, 15000) + '\n\n' + t('sidepanel.contentTruncated')
+    const charBudget = await getActiveContentCharBudget('web')
+    if (getPageGeneration() !== generation) return
+    const truncatedContent = normalizedContent.length > charBudget
+      ? normalizedContent.slice(0, charBudget) + '\n\n' + t('sidepanel.contentTruncated')
       : normalizedContent
     const prompt = isLinuxDoThread ? LINUX_DO_SUMMARY_PROMPT : SUMMARY_PROMPT
     const llmContent = `${prompt}${truncatedContent}`
@@ -219,6 +223,36 @@ async function handleSummary() {
   } else {
     showActionNotice('error', t('sidepanel.extractPageFailed', { detail: extractFailedDetail() }))
   }
+}
+
+async function getActiveContentCharBudget(kind: 'web' | 'pdf' | 'subtitles' | 'tab'): Promise<number> {
+  if (!settingsStore.autoAdaptModelLimits) {
+    return getAdaptiveContentCharBudget(kind)
+  }
+
+  const modelId = chatStore.currentSession?.modelId || settingsStore.defaultModel
+  const providerId = chatStore.currentSession?.modelProviderId || settingsStore.defaultModelProviderId
+  const catalog = await ensureModelsDevCatalog({ waitIfMissing: false })
+  const providerModels = providerId
+    ? settingsStore.getProviderModels(providerId)
+    : settingsStore.allCachedModels
+  const modelInfo =
+    providerModels.find((m) => m.id === modelId) ??
+    settingsStore.allCachedModels.find((m) => m.id === modelId) ??
+    null
+  const providerConfig = providerId ? settingsStore.getProviderConfig(providerId) : undefined
+  const apiSpec = providerId ? settingsStore.getProviderApiSpec(providerId) : undefined
+
+  const limits = resolveModelLimits({
+    modelId,
+    providerId,
+    baseUrl: providerConfig?.baseUrl,
+    apiSpec,
+    modelInfo,
+    catalog,
+  })
+
+  return getAdaptiveContentCharBudget(kind, limits.context)
 }
 
 function extractFailedDetail(): string {
@@ -234,8 +268,10 @@ async function handleTranslate() {
 
   const normalizedContent = content?.trim()
   if (normalizedContent) {
-    const truncatedContent = normalizedContent.length > 15000
-      ? normalizedContent.slice(0, 15000) + '\n\n' + t('sidepanel.contentTruncated')
+    const charBudget = await getActiveContentCharBudget('web')
+    if (getPageGeneration() !== generation) return
+    const truncatedContent = normalizedContent.length > charBudget
+      ? normalizedContent.slice(0, charBudget) + '\n\n' + t('sidepanel.contentTruncated')
       : normalizedContent
     const llmContent = `请将以下内容翻译成中文：\n\n${truncatedContent}`
     const displayContent = t('sidepanel.translateDisplay', { n: truncatedContent.length.toLocaleString() })
@@ -252,8 +288,10 @@ async function handlePdf() {
 
   const normalizedContent = content?.trim()
   if (normalizedContent) {
-    const truncatedContent = normalizedContent.length > 20000
-      ? normalizedContent.slice(0, 20000) + '\n\n' + t('sidepanel.contentTruncated')
+    const charBudget = await getActiveContentCharBudget('pdf')
+    if (getPageGeneration() !== generation) return
+    const truncatedContent = normalizedContent.length > charBudget
+      ? normalizedContent.slice(0, charBudget) + '\n\n' + t('sidepanel.contentTruncated')
       : normalizedContent
     const llmContent = `请帮我分析以下 PDF 文档内容：\n\n${truncatedContent}`
     const displayContent = t('sidepanel.pdfDisplay', { n: truncatedContent.length.toLocaleString() })
@@ -273,8 +311,10 @@ async function handleSubtitles() {
 
   const normalizedSubtitles = subtitles?.trim()
   if (normalizedSubtitles) {
-    const truncatedSubtitles = normalizedSubtitles.length > 20000
-      ? normalizedSubtitles.slice(0, 20000) + '\n\n' + t('sidepanel.subtitlesTruncated')
+    const charBudget = await getActiveContentCharBudget('subtitles')
+    if (getPageGeneration() !== generation) return
+    const truncatedSubtitles = normalizedSubtitles.length > charBudget
+      ? normalizedSubtitles.slice(0, charBudget) + '\n\n' + t('sidepanel.subtitlesTruncated')
       : normalizedSubtitles
 
     const url = await getCurrentUrl()
@@ -393,6 +433,9 @@ async function handleSend(
       tabsToProcess = selectedTabs.map(t2 => ({ id: t2.tabId, title: t2.tabTitle || t('common.untitled') }))
     }
 
+    const tabCharBudget = await getActiveContentCharBudget('tab')
+    if (getPageGeneration() !== generation) return
+
     // Extract content from each tab sequentially
     for (const tab of tabsToProcess) {
       if (tab.id) {
@@ -405,8 +448,8 @@ async function handleSend(
           })
           
           if (text) {
-            const truncated = text.length > 8000
-              ? text.slice(0, 8000) + '... ' + t('sidepanel.tabContentTruncated')
+            const truncated = text.length > tabCharBudget
+              ? text.slice(0, tabCharBudget) + '... ' + t('sidepanel.tabContentTruncated')
               : text
             combinedContent += `\n\n${t('sidepanel.contentFromTab', { title: tab.title })}\n${truncated}\n`
           }

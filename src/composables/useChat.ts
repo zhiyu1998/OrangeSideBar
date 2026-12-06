@@ -5,7 +5,16 @@
 
 import { ref, computed } from 'vue'
 import { llmFactory } from '@/lib/llm/factory'
-import type { ChatMessage, ContentPart, StreamChunk } from '@/lib/llm/types'
+import type { ChatMessage, ContentPart, StreamChunk, ToolDefinition } from '@/lib/llm/types'
+import { ensureModelsDevCatalog } from '@/lib/llm/modelsDevCatalog'
+import {
+  computeEffectiveMaxTokens,
+  estimateInputTokens,
+  getRuntimeOutputCap,
+  parseMaxTokensLimitFromError,
+  recordRuntimeOutputCap,
+  resolveModelLimits,
+} from '@/lib/llm/modelLimits'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { getSystemPrompt } from '@/constants/prompts'
@@ -213,6 +222,59 @@ export function useChat(options: UseChatOptions = {}) {
       })
   }
 
+  async function resolveRequestMaxTokens(params: {
+    modelId: string
+    providerId?: ProviderId | null
+    messages: ChatMessage[]
+    systemPrompt?: string
+    tools?: ToolDefinition[]
+  }): Promise<number> {
+    const userMaxTokens = settingsStore.modelParameters.maxTokens
+    if (!settingsStore.autoAdaptModelLimits) {
+      return userMaxTokens
+    }
+
+    const catalog = await ensureModelsDevCatalog({ waitIfMissing: true, timeoutMs: 6000 })
+    const providerModels = params.providerId
+      ? settingsStore.getProviderModels(params.providerId)
+      : settingsStore.allCachedModels
+    const modelInfo =
+      providerModels.find((m) => m.id === params.modelId) ??
+      settingsStore.allCachedModels.find((m) => m.id === params.modelId) ??
+      null
+
+    const providerConfig = params.providerId
+      ? settingsStore.getProviderConfig(params.providerId)
+      : undefined
+    const apiSpec = params.providerId
+      ? settingsStore.getProviderApiSpec(params.providerId)
+      : undefined
+
+    const limits = resolveModelLimits({
+      modelId: params.modelId,
+      providerId: params.providerId,
+      baseUrl: providerConfig?.baseUrl,
+      apiSpec,
+      modelInfo,
+      catalog,
+    })
+
+    const estimatedInputTokens = estimateInputTokens(
+      params.messages,
+      params.systemPrompt,
+      params.tools
+    )
+    const runtimeCap = getRuntimeOutputCap(params.providerId, params.modelId)
+
+    return computeEffectiveMaxTokens({
+      userMaxTokens,
+      autoAdapt: true,
+      limits,
+      estimatedInputTokens,
+      runtimeCap,
+    })
+  }
+
   async function prepareMcpSession(signal: AbortSignal): Promise<McpToolSession | undefined> {
     if (settingsStore.enabledMcpServers.length === 0) {
       return undefined
@@ -340,52 +402,144 @@ export function useChat(options: UseChatOptions = {}) {
         chatStore.isSessionStreamActive(sessionId, abortController) &&
         !abortController.signal.aborted
       ) {
-        const callbacks = createStepCallbacks(sessionId, assistantMessageId, abortController)
-        await runMcpToolChat({
-          provider,
-          sessionId,
-          model: targetModelId,
+        const baseCallbacks = createStepCallbacks(sessionId, assistantMessageId, abortController)
+        let effectiveMaxTokens = await resolveRequestMaxTokens({
+          modelId: targetModelId,
+          providerId: provider.providerId,
           messages: apiMessages,
           systemPrompt,
-          temperature: settingsStore.modelParameters.temperature,
-          topP: settingsStore.modelParameters.topP,
-          maxTokens: settingsStore.modelParameters.maxTokens,
-          frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
-          presencePenalty: settingsStore.modelParameters.presencePenalty,
-          reasoningEffort: settingsStore.reasoningEffort,
-          openAIRequestMode: settingsStore.openAIRequestMode,
-          mcpSession,
-          signal: abortController.signal,
-          ...callbacks,
+          tools: mcpSession.tools,
         })
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          let hasAttemptOutput = false
+          const wrappedCallbacks = {
+            ...baseCallbacks,
+            onThinkingDelta: (delta: string) => {
+              hasAttemptOutput = true
+              baseCallbacks.onThinkingDelta(delta)
+            },
+            onTextDelta: (delta: string) => {
+              hasAttemptOutput = true
+              baseCallbacks.onTextDelta(delta)
+            },
+            onStepStart: (step: AgentStep) => {
+              hasAttemptOutput = true
+              baseCallbacks.onStepStart(step)
+            },
+          }
+
+          try {
+            await runMcpToolChat({
+              provider,
+              sessionId,
+              model: targetModelId,
+              messages: apiMessages,
+              systemPrompt,
+              temperature: settingsStore.modelParameters.temperature,
+              topP: settingsStore.modelParameters.topP,
+              maxTokens: effectiveMaxTokens,
+              frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+              presencePenalty: settingsStore.modelParameters.presencePenalty,
+              reasoningEffort: settingsStore.reasoningEffort,
+              openAIRequestMode: settingsStore.openAIRequestMode,
+              mcpSession,
+              signal: abortController.signal,
+              ...wrappedCallbacks,
+            })
+            break
+          } catch (err) {
+            if (
+              !abortController.signal.aborted &&
+              !hasAttemptOutput &&
+              attempt === 0 &&
+              settingsStore.autoAdaptModelLimits &&
+              err instanceof Error &&
+              err.name !== 'AbortError'
+            ) {
+              const parsedCap = parseMaxTokensLimitFromError(err.message)
+              if (parsedCap !== null && parsedCap < effectiveMaxTokens) {
+                recordRuntimeOutputCap(provider.providerId, targetModelId, parsedCap)
+                effectiveMaxTokens = parsedCap
+                continue
+              }
+            }
+            throw err
+          }
+        }
       } else if (
         chatStore.isSessionStreamActive(sessionId, abortController) &&
         !abortController.signal.aborted
       ) {
-        // Stream response without tools
-        const stream = provider.chatStream({
-          model: targetModelId,
+        let effectiveMaxTokens = await resolveRequestMaxTokens({
+          modelId: targetModelId,
+          providerId: provider.providerId,
           messages: apiMessages,
           systemPrompt,
-          temperature: settingsStore.modelParameters.temperature,
-          topP: settingsStore.modelParameters.topP,
-          maxTokens: settingsStore.modelParameters.maxTokens,
-          frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
-          presencePenalty: settingsStore.modelParameters.presencePenalty,
-          reasoningEffort: settingsStore.reasoningEffort,
-          openAIRequestMode: settingsStore.openAIRequestMode,
-          signal: abortController.signal,
         })
 
-        for await (const chunk of stream) {
-          // Check if streaming was aborted or superseded by a newer stream for this session
-          if (
-            !chatStore.isSessionStreamActive(sessionId, abortController) ||
-            abortController.signal.aborted
-          ) {
-            break
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          let hasAttemptOutput = false
+          let shouldRetry = false
+
+          // Stream response without tools
+          const stream = provider.chatStream({
+            model: targetModelId,
+            messages: apiMessages,
+            systemPrompt,
+            temperature: settingsStore.modelParameters.temperature,
+            topP: settingsStore.modelParameters.topP,
+            maxTokens: effectiveMaxTokens,
+            frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+            presencePenalty: settingsStore.modelParameters.presencePenalty,
+            reasoningEffort: settingsStore.reasoningEffort,
+            openAIRequestMode: settingsStore.openAIRequestMode,
+            signal: abortController.signal,
+          })
+
+          for await (const chunk of stream) {
+            // Check if streaming was aborted or superseded by a newer stream for this session
+            if (
+              !chatStore.isSessionStreamActive(sessionId, abortController) ||
+              abortController.signal.aborted
+            ) {
+              break
+            }
+
+            if (
+              (chunk.type === 'text' && chunk.content) ||
+              (chunk.type === 'thinking' && chunk.content) ||
+              chunk.type === 'tool_call'
+            ) {
+              hasAttemptOutput = true
+            }
+
+            if (
+              chunk.type === 'error' &&
+              !hasAttemptOutput &&
+              attempt === 0 &&
+              settingsStore.autoAdaptModelLimits
+            ) {
+              const parsedCap = parseMaxTokensLimitFromError(chunk.content)
+              if (parsedCap !== null && parsedCap < effectiveMaxTokens) {
+                recordRuntimeOutputCap(provider.providerId, targetModelId, parsedCap)
+                effectiveMaxTokens = parsedCap
+                shouldRetry = true
+                break
+              }
+            }
+
+            handleStreamChunk(sessionId, chunk, assistantMessageId)
           }
-          handleStreamChunk(sessionId, chunk, assistantMessageId)
+
+          if (
+            shouldRetry &&
+            chatStore.isSessionStreamActive(sessionId, abortController) &&
+            !abortController.signal.aborted
+          ) {
+            continue
+          }
+          break
         }
       }
     } catch (err) {
@@ -570,35 +724,82 @@ export function useChat(options: UseChatOptions = {}) {
     chatStore.startSessionStream(targetSessionId, abortController)
 
     const driver = createBrowserDriver(agentOptions.driverKind || 'scripting')
-    const callbacks = createStepCallbacks(targetSessionId, assistantMessage.id, abortController)
+    const baseCallbacks = createStepCallbacks(targetSessionId, assistantMessage.id, abortController)
+    const systemPrompt = getSystemPrompt(settingsStore.currentSystemPrompt)
     let mcpSession: McpToolSession | undefined
 
     try {
       mcpSession = await prepareMcpSession(abortController.signal)
-
-      await runBrowserAgent({
-        provider,
-        driver,
-        tabId: agentOptions.tabId,
-        sessionId: targetSessionId,
-        model: targetModelId,
+      let effectiveMaxTokens = await resolveRequestMaxTokens({
+        modelId: targetModelId,
+        providerId: provider.providerId,
         messages: apiMessages,
-        systemPrompt: getSystemPrompt(settingsStore.currentSystemPrompt),
-        temperature: settingsStore.modelParameters.temperature,
-        topP: settingsStore.modelParameters.topP,
-        maxTokens: settingsStore.modelParameters.maxTokens,
-        frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
-        presencePenalty: settingsStore.modelParameters.presencePenalty,
-        reasoningEffort: settingsStore.reasoningEffort,
-        openAIRequestMode: settingsStore.openAIRequestMode,
-        maxSteps: agentOptions.maxSteps,
-        mcpSession,
-        signal: abortController.signal,
-        ...callbacks,
-        onConfirmAction: agentOptions.onConfirmAction
-          ? (request) => agentOptions.onConfirmAction!(request, abortController.signal)
-          : undefined,
+        systemPrompt,
+        tools: mcpSession?.tools,
       })
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        let hasAttemptOutput = false
+        const wrappedCallbacks = {
+          ...baseCallbacks,
+          onThinkingDelta: (delta: string) => {
+            hasAttemptOutput = true
+            baseCallbacks.onThinkingDelta(delta)
+          },
+          onTextDelta: (delta: string) => {
+            hasAttemptOutput = true
+            baseCallbacks.onTextDelta(delta)
+          },
+          onStepStart: (step: AgentStep) => {
+            hasAttemptOutput = true
+            baseCallbacks.onStepStart(step)
+          },
+        }
+
+        try {
+          await runBrowserAgent({
+            provider,
+            driver,
+            tabId: agentOptions.tabId,
+            sessionId: targetSessionId,
+            model: targetModelId,
+            messages: apiMessages,
+            systemPrompt,
+            temperature: settingsStore.modelParameters.temperature,
+            topP: settingsStore.modelParameters.topP,
+            maxTokens: effectiveMaxTokens,
+            frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+            presencePenalty: settingsStore.modelParameters.presencePenalty,
+            reasoningEffort: settingsStore.reasoningEffort,
+            openAIRequestMode: settingsStore.openAIRequestMode,
+            maxSteps: agentOptions.maxSteps,
+            mcpSession,
+            signal: abortController.signal,
+            ...wrappedCallbacks,
+            onConfirmAction: agentOptions.onConfirmAction
+              ? (request) => agentOptions.onConfirmAction!(request, abortController.signal)
+              : undefined,
+          })
+          break
+        } catch (err) {
+          if (
+            !abortController.signal.aborted &&
+            !hasAttemptOutput &&
+            attempt === 0 &&
+            settingsStore.autoAdaptModelLimits &&
+            err instanceof Error &&
+            err.name !== 'AbortError'
+          ) {
+            const parsedCap = parseMaxTokensLimitFromError(err.message)
+            if (parsedCap !== null && parsedCap < effectiveMaxTokens) {
+              recordRuntimeOutputCap(provider.providerId, targetModelId, parsedCap)
+              effectiveMaxTokens = parsedCap
+              continue
+            }
+          }
+          throw err
+        }
+      }
     } catch (err) {
       console.error('[useChat] Agent error:', err)
       if (!abortController.signal.aborted) {
