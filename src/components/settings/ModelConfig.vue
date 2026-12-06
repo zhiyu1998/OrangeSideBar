@@ -512,72 +512,74 @@ onBeforeUnmount(() => {
               />
             </template>
             <template v-else>
-              <div v-if="config.key === 'maxTokens'" class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_10rem] gap-2.5">
-                <Input
-                  :id="config.key"
-                  type="number"
-                  :model-value="params[config.key]"
-                  :min="config.min"
-                  :max="config.max"
-                  :step="config.step"
-                  class="h-8 text-xs bg-background/60"
-                  @update:model-value="(val) => updateParam(config.key, Number(val))"
-                />
-                <Select :model-value="selectedMaxTokensPreset" @update:model-value="selectMaxTokensPreset">
-                  <SelectTrigger class="h-8 text-xs w-full min-w-0 bg-background/60 border-muted">
-                    <SelectValue as-child :placeholder="$t('settings.modelConfig.quickPickPlaceholder')">
-                      <span class="truncate">{{ selectedMaxTokensLabel }}</span>
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent position="item-aligned" class="max-h-80 w-80 max-w-[calc(100vw-2rem)]">
-                    <SelectGroup>
-                      <SelectLabel class="text-[10px] uppercase text-muted-foreground">{{ $t('settings.modelConfig.quickPick') }}</SelectLabel>
-                      <SelectItem value="custom" disabled>
-                        {{ $t('settings.modelConfig.customValue') }}
-                      </SelectItem>
-                      <SelectItem
-                        v-for="preset in maxTokensPresets"
-                        :key="preset.value"
-                        :value="String(preset.value)"
-                      >
-                        <div class="flex flex-col gap-0.5 py-1">
-                          <div class="flex items-center gap-2">
-                            <span class="text-xs font-semibold tabular-nums">{{ preset.label }}</span>
-                            <span class="text-[10px] text-muted-foreground tabular-nums">{{ $t('settings.modelConfig.tokens', { n: preset.value.toLocaleString() }) }}</span>
+              <div v-if="config.key === 'maxTokens'" class="space-y-2.5">
+                <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_10rem] gap-2.5">
+                  <Input
+                    :id="config.key"
+                    type="number"
+                    :model-value="params[config.key]"
+                    :min="config.min"
+                    :max="config.max"
+                    :step="config.step"
+                    class="h-8 text-xs bg-background/60"
+                    @update:model-value="(val) => updateParam(config.key, Number(val))"
+                  />
+                  <Select :model-value="selectedMaxTokensPreset" @update:model-value="selectMaxTokensPreset">
+                    <SelectTrigger class="h-8 text-xs w-full min-w-0 bg-background/60 border-muted">
+                      <SelectValue as-child :placeholder="$t('settings.modelConfig.quickPickPlaceholder')">
+                        <span class="truncate">{{ selectedMaxTokensLabel }}</span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent position="item-aligned" class="max-h-80 w-80 max-w-[calc(100vw-2rem)]">
+                      <SelectGroup>
+                        <SelectLabel class="text-[10px] uppercase text-muted-foreground">{{ $t('settings.modelConfig.quickPick') }}</SelectLabel>
+                        <SelectItem value="custom" disabled>
+                          {{ $t('settings.modelConfig.customValue') }}
+                        </SelectItem>
+                        <SelectItem
+                          v-for="preset in maxTokensPresets"
+                          :key="preset.value"
+                          :value="String(preset.value)"
+                        >
+                          <div class="flex flex-col gap-0.5 py-1">
+                            <div class="flex items-center gap-2">
+                              <span class="text-xs font-semibold tabular-nums">{{ preset.label }}</span>
+                              <span class="text-[10px] text-muted-foreground tabular-nums">{{ $t('settings.modelConfig.tokens', { n: preset.value.toLocaleString() }) }}</span>
+                            </div>
+                            <span class="text-[10px] text-muted-foreground">{{ $t(preset.descriptionKey) }}</span>
                           </div>
-                          <span class="text-[10px] text-muted-foreground">{{ $t(preset.descriptionKey) }}</span>
-                        </div>
-                      </SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div
-                v-if="config.key === 'maxTokens' && manualExceedsOutput && resolvedLimits.output"
-                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
-              >
-                <div class="flex items-center gap-1.5">
-                  <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-                  <span>
+                        </SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div
+                  v-if="manualExceedsOutput && resolvedLimits.output"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+                >
+                  <div class="flex items-center gap-1.5">
+                    <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {{
+                        $t('settings.modelConfig.manualExceedsOutputWarning', {
+                          limit: formatTokenCount(resolvedLimits.output),
+                        })
+                      }}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-6 px-2 text-[11px] border-amber-500/40 hover:bg-amber-500/20"
+                    @click="applyModelOutputLimit"
+                  >
                     {{
-                      $t('settings.modelConfig.manualExceedsOutputWarning', {
-                        limit: formatTokenCount(resolvedLimits.output),
+                      $t('settings.modelConfig.applyModelOutputLimit', {
+                        limit: formatCompactTokens(resolvedLimits.output),
                       })
                     }}
-                  </span>
+                  </Button>
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-6 px-2 text-[11px] border-amber-500/40 hover:bg-amber-500/20"
-                  @click="applyModelOutputLimit"
-                >
-                  {{
-                    $t('settings.modelConfig.applyModelOutputLimit', {
-                      limit: formatCompactTokens(resolvedLimits.output),
-                    })
-                  }}
-                </Button>
               </div>
               <Input
                 v-else
