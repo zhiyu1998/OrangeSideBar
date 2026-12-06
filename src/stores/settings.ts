@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import type { Theme, Language, Locale, PromptMode, SystemPrompts } from '@/types/settings'
 import type { ApiSpec, ProviderId, ProviderConfig, ModelParameters, CustomProvider, ReasoningEffort, OpenAIRequestMode } from '@/types/provider'
+import type { McpServerConfig, McpToolInfo } from '@/types/mcp'
 import type { ModelInfo } from '@/lib/llm/types'
 import { DEFAULT_SYSTEM_PROMPT, PAPER_SYSTEM_PROMPT, LEARNING_MODE_PROMPT } from '@/constants/prompts'
 import { resolveLocale } from '@/locales'
@@ -112,6 +113,11 @@ export const useSettingsStore = defineStore('settings', () => {
   const manualModels = ref<Record<ProviderId, ModelInfo[]>>({} as Record<ProviderId, ModelInfo[]>)
   const isLoadingModels = ref<Record<ProviderId, boolean>>({} as Record<ProviderId, boolean>)
 
+  // MCP servers & cached tools
+  const mcpServers = ref<McpServerConfig[]>([])
+  const cachedMcpTools = ref<Record<string, McpToolInfo[]>>({})
+  const mcpServerLoading = ref<Record<string, boolean>>({})
+
   // Getters
   const enabledProviders = computed(() => {
     const builtIn = (Object.keys(providers.value) as ProviderId[]).filter(
@@ -133,6 +139,22 @@ export const useSettingsStore = defineStore('settings', () => {
   })
 
   const resolvedLanguage = computed<Locale>(() => resolveLocale(language.value))
+
+  const enabledMcpServers = computed(() => mcpServers.value.filter((server) => server.enabled))
+
+  const enabledMcpToolCount = computed(() => {
+    let count = 0
+    for (const server of enabledMcpServers.value) {
+      const tools = cachedMcpTools.value[server.id] || []
+      const disabledSet = new Set(server.disabledTools || [])
+      for (const tool of tools) {
+        if (!disabledSet.has(tool.name)) {
+          count += 1
+        }
+      }
+    }
+    return count
+  })
 
   // Get all cached models across all providers
   const allCachedModels = computed(() => {
@@ -476,6 +498,62 @@ export const useSettingsStore = defineStore('settings', () => {
     delete cachedModels.value[providerId]
   }
 
+  // MCP server actions
+  function addMcpServer(server: McpServerConfig) {
+    mcpServers.value = [...mcpServers.value, server]
+  }
+
+  function updateMcpServer(id: string, updates: Partial<McpServerConfig>) {
+    const index = mcpServers.value.findIndex((server) => server.id === id)
+    if (index === -1) return
+    const next = mcpServers.value.slice()
+    next[index] = {
+      ...next[index],
+      ...updates,
+      updatedAt: Date.now(),
+    }
+    mcpServers.value = next
+  }
+
+  function removeMcpServer(id: string) {
+    mcpServers.value = mcpServers.value.filter((server) => server.id !== id)
+    const nextCache = { ...cachedMcpTools.value }
+    delete nextCache[id]
+    cachedMcpTools.value = nextCache
+  }
+
+  function setMcpServerEnabled(id: string, enabled: boolean) {
+    updateMcpServer(id, { enabled })
+  }
+
+  function setMcpServerTools(id: string, tools: McpToolInfo[]) {
+    cachedMcpTools.value = {
+      ...cachedMcpTools.value,
+      [id]: tools,
+    }
+  }
+
+  function toggleMcpToolEnabled(serverId: string, toolName: string, enabled: boolean) {
+    const server = mcpServers.value.find((item) => item.id === serverId)
+    if (!server) return
+    const disabledSet = new Set(server.disabledTools || [])
+    if (enabled) {
+      disabledSet.delete(toolName)
+    } else {
+      disabledSet.add(toolName)
+    }
+    updateMcpServer(serverId, {
+      disabledTools: disabledSet.size > 0 ? Array.from(disabledSet) : undefined,
+    })
+  }
+
+  function setMcpServerLoading(id: string, loading: boolean) {
+    mcpServerLoading.value = {
+      ...mcpServerLoading.value,
+      [id]: loading,
+    }
+  }
+
   // Watch for theme changes and apply them automatically
   watch(isDarkMode, () => {
     applyTheme()
@@ -533,12 +611,17 @@ export const useSettingsStore = defineStore('settings', () => {
     cachedModels,
     manualModels,
     isLoadingModels,
+    mcpServers,
+    cachedMcpTools,
+    mcpServerLoading,
     // Getters
     enabledProviders,
     currentSystemPrompt,
     isDarkMode,
     resolvedLanguage,
     allCachedModels,
+    enabledMcpServers,
+    enabledMcpToolCount,
     // Actions
     setTheme,
     applyTheme,
@@ -568,5 +651,13 @@ export const useSettingsStore = defineStore('settings', () => {
     addCustomProvider,
     updateCustomProvider,
     removeCustomProvider,
+    // MCP actions
+    addMcpServer,
+    updateMcpServer,
+    removeMcpServer,
+    setMcpServerEnabled,
+    setMcpServerTools,
+    toggleMcpToolEnabled,
+    setMcpServerLoading,
   }
 })

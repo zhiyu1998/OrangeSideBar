@@ -5,6 +5,9 @@
 export interface AgentStep {
   id: string
   toolName: string
+  kind?: 'browser' | 'mcp'
+  serverName?: string
+  displayToolName?: string
   args: Record<string, unknown>
   status: 'running' | 'awaiting_confirmation' | 'success' | 'error' | 'rejected'
   summary?: string

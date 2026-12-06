@@ -5,6 +5,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Send, Square, Paperclip, FileText, X, Globe, Layers, MousePointerClick } from 'lucide-vue-next'
 import ModelSelector from './ModelSelector.vue'
 import ReasoningEffortSelector from './ReasoningEffortSelector.vue'
+import McpSelector from './McpSelector.vue'
 import BorderBeam from '@/components/inspira/ui/BorderBeam.vue'
 import TabMentionPopover from './TabMentionPopover.vue'
 import { t } from '@/locales'
@@ -404,21 +405,25 @@ onBeforeUnmount(() => {
         <ReasoningEffortSelector />
       </div>
 
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        class="h-7 gap-1.5 px-2.5 text-xs flex-shrink-0 transition-colors"
-        :class="agentMode
-          ? 'border-primary/60 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
-          : 'text-muted-foreground hover:text-foreground'"
-        :title="$t('chat.agent.toggleTitle')"
-        :disabled="disabled || isStreaming"
-        @click="emit('update:agentMode', !agentMode)"
-      >
-        <MousePointerClick class="h-3.5 w-3.5" />
-        <span>{{ $t('chat.agent.toggle') }}</span>
-      </Button>
+      <div class="flex items-center gap-1.5 flex-shrink-0">
+        <McpSelector :disabled="disabled || isStreaming" />
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 gap-1.5 px-2.5 text-xs flex-shrink-0 transition-colors"
+          :class="agentMode
+            ? 'border-primary/60 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+            : 'text-muted-foreground hover:text-foreground'"
+          :title="$t('chat.agent.toggleTitle')"
+          :disabled="disabled || isStreaming"
+          @click="emit('update:agentMode', !agentMode)"
+        >
+          <MousePointerClick class="h-3.5 w-3.5" />
+          <span>{{ $t('chat.agent.toggle') }}</span>
+        </Button>
+      </div>
     </div>
 
     <!-- Selected Tabs Pills -->

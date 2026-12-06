@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Loader2,
   MousePointerClick,
+  Plug,
   XCircle,
 } from 'lucide-vue-next'
 import type { AgentStep } from '@/types/chat'
@@ -31,6 +32,27 @@ const hasErrorOrRejected = computed(() =>
   props.steps.some((s) => s.status === 'error' || s.status === 'rejected')
 )
 
+const stepKindMode = computed<'mcp' | 'browser' | 'mixed'>(() => {
+  let hasMcp = false
+  let hasBrowser = false
+  for (const step of props.steps) {
+    if (step.kind === 'mcp') {
+      hasMcp = true
+    } else {
+      hasBrowser = true
+    }
+  }
+  if (hasMcp && hasBrowser) return 'mixed'
+  return hasMcp ? 'mcp' : 'browser'
+})
+
+const blockTitle = computed(() => {
+  const n = props.steps.length
+  if (stepKindMode.value === 'mcp') return t('chat.mcp.stepsTitle', { n })
+  if (stepKindMode.value === 'mixed') return t('chat.agent.stepsTitleMixed', { n })
+  return t('chat.agent.stepsTitle', { n })
+})
+
 watch(
   () => props.isStreaming,
   (streaming) => {
@@ -43,34 +65,63 @@ watch(
   { immediate: true }
 )
 
-function getToolLabel(toolName: string): string {
-  const key = `chat.agent.tools.${toolName}`
+function getStepDisplayName(step: AgentStep): string {
+  if (step.kind === 'mcp') {
+    return step.displayToolName || step.toolName
+  }
+  const key = `chat.agent.tools.${step.toolName}`
   const translated = t(key)
-  return translated === key ? toolName : translated
+  return translated === key ? step.toolName : translated
 }
 
-function formatArgs(args: Record<string, unknown>): string {
-  const parts: string[] = []
-  if (args.index !== undefined) parts.push(`#${String(args.index)}`)
-  if (typeof args.text === 'string') {
-    const snippet = args.text.length > 24 ? `${args.text.slice(0, 24)}...` : args.text
-    parts.push(`"${snippet}"`)
+function formatArgValue(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.replace(/\s+/g, ' ').trim()
+    return trimmed.length > 28 ? `"${trimmed.slice(0, 28)}..."` : `"${trimmed}"`
   }
-  if (typeof args.key === 'string') parts.push(args.key)
-  if (typeof args.direction === 'string') parts.push(args.direction)
-  if (typeof args.value_or_label === 'string') parts.push(`"${args.value_or_label}"`)
-  if (typeof args.url === 'string') parts.push(args.url)
-  if (typeof args.action === 'string') parts.push(args.action)
-  if (args.ms !== undefined) parts.push(`${String(args.ms)}ms`)
-  if (typeof args.request_id === 'string') parts.push(args.request_id)
-  if (typeof args.method === 'string') parts.push(args.method.toUpperCase())
-  if (typeof args.status_filter === 'string') parts.push(args.status_filter)
-  if (typeof args.resource_type === 'string') parts.push(args.resource_type)
-  if (typeof args.url_filter === 'string') {
-    const snippet = args.url_filter.length > 28 ? `${args.url_filter.slice(0, 28)}...` : args.url_filter
-    parts.push(`"${snippet}"`)
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
   }
-  return parts.join(' · ')
+  try {
+    const json = JSON.stringify(value)
+    return json.length > 28 ? `${json.slice(0, 25)}...` : json
+  } catch {
+    return String(value)
+  }
+}
+
+function formatArgs(step: AgentStep): string {
+  const args = step.args
+  if (step.kind !== 'mcp') {
+    const parts: string[] = []
+    if (args.index !== undefined) parts.push(`#${String(args.index)}`)
+    if (typeof args.text === 'string') {
+      const snippet = args.text.length > 24 ? `${args.text.slice(0, 24)}...` : args.text
+      parts.push(`"${snippet}"`)
+    }
+    if (typeof args.key === 'string') parts.push(args.key)
+    if (typeof args.direction === 'string') parts.push(args.direction)
+    if (typeof args.value_or_label === 'string') parts.push(`"${args.value_or_label}"`)
+    if (typeof args.url === 'string') parts.push(args.url)
+    if (typeof args.action === 'string') parts.push(args.action)
+    if (args.ms !== undefined) parts.push(`${String(args.ms)}ms`)
+    if (typeof args.request_id === 'string') parts.push(args.request_id)
+    if (typeof args.method === 'string') parts.push(args.method.toUpperCase())
+    if (typeof args.status_filter === 'string') parts.push(args.status_filter)
+    if (typeof args.resource_type === 'string') parts.push(args.resource_type)
+    if (typeof args.url_filter === 'string') {
+      const snippet = args.url_filter.length > 28 ? `${args.url_filter.slice(0, 28)}...` : args.url_filter
+      parts.push(`"${snippet}"`)
+    }
+    if (parts.length > 0) return parts.join(' · ')
+  }
+
+  const entries = Object.entries(args).filter(([, val]) => val !== undefined)
+  if (entries.length === 0) return ''
+  return entries
+    .slice(0, 3)
+    .map(([key, val]) => `${key}: ${formatArgValue(val)}`)
+    .join(' · ')
 }
 </script>
 
@@ -99,9 +150,16 @@ function formatArgs(args: Record<string, unknown>): string {
           class="h-3.5 w-3.5 flex-shrink-0 text-emerald-500"
         />
 
-        <MousePointerClick class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+        <Plug
+          v-if="stepKindMode === 'mcp'"
+          class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground"
+        />
+        <MousePointerClick
+          v-else
+          class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground"
+        />
         <span class="truncate font-medium text-foreground">
-          {{ $t('chat.agent.stepsTitle', { n: steps.length }) }}
+          {{ blockTitle }}
         </span>
       </div>
 
@@ -132,12 +190,19 @@ function formatArgs(args: Record<string, unknown>): string {
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="text-[11px] font-medium text-muted-foreground">{{ idx + 1 }}.</span>
-            <span class="font-medium text-foreground">{{ getToolLabel(step.toolName) }}</span>
             <span
-              v-if="formatArgs(step.args)"
+              v-if="step.kind === 'mcp' && step.serverName"
+              class="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+            >
+              <Plug class="h-2.5 w-2.5" />
+              {{ step.serverName }}
+            </span>
+            <span class="font-medium text-foreground">{{ getStepDisplayName(step) }}</span>
+            <span
+              v-if="formatArgs(step)"
               class="truncate font-mono text-[11px] text-muted-foreground"
             >
-              {{ formatArgs(step.args) }}
+              {{ formatArgs(step) }}
             </span>
           </div>
           <div

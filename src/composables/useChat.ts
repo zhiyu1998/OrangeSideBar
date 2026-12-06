@@ -10,8 +10,9 @@ import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { getSystemPrompt } from '@/constants/prompts'
 import { createBrowserDriver } from '@/lib/agent/drivers'
-import { runBrowserAgent } from '@/lib/agent/runner'
+import { runBrowserAgent, runMcpToolChat } from '@/lib/agent/runner'
 import type { AgentConfirmRequest, BrowserDriverKind } from '@/lib/agent/types'
+import { createMcpToolSession, type McpToolSession } from '@/lib/mcp'
 import { t } from '@/locales'
 import type { ProviderId } from '@/types/provider'
 import type { AgentStep, ChatAttachment } from '@/types/chat'
@@ -212,11 +213,90 @@ export function useChat(options: UseChatOptions = {}) {
       })
   }
 
+  async function prepareMcpSession(signal: AbortSignal): Promise<McpToolSession | undefined> {
+    if (settingsStore.enabledMcpServers.length === 0) {
+      return undefined
+    }
+    return createMcpToolSession(
+      settingsStore.enabledMcpServers,
+      settingsStore.cachedMcpTools,
+      (serverId, tools) => settingsStore.setMcpServerTools(serverId, tools),
+      signal
+    )
+  }
+
+  function createStepCallbacks(
+    sessionId: string,
+    assistantMessageId: string,
+    abortController: AbortController
+  ) {
+    let thinkingStarted = false
+    let thinkingFinished = false
+
+    const isStale = () =>
+      !chatStore.isSessionStreamActive(sessionId, abortController) ||
+      abortController.signal.aborted
+
+    const updateSteps = (updater: (steps: AgentStep[]) => AgentStep[]) => {
+      const msg = chatStore
+        .getSession(sessionId)
+        ?.messages.find((m) => m.id === assistantMessageId)
+      const current = msg?.agentSteps ? [...msg.agentSteps] : []
+      chatStore.updateMessage(assistantMessageId, { agentSteps: updater(current) }, sessionId)
+    }
+
+    return {
+      onThinkingDelta: (delta: string) => {
+        if (isStale()) return
+        if (!thinkingStarted) {
+          thinkingStarted = true
+          chatStore.updateMessage(
+            assistantMessageId,
+            { thinkingStartedAt: Date.now(), thinkingFinishedAt: undefined },
+            sessionId
+          )
+        }
+        chatStore.appendThinkingToMessage(assistantMessageId, delta, sessionId)
+      },
+      onTextDelta: (delta: string) => {
+        if (isStale()) return
+        if (thinkingStarted && !thinkingFinished) {
+          thinkingFinished = true
+          chatStore.updateMessage(
+            assistantMessageId,
+            { thinkingFinishedAt: Date.now() },
+            sessionId
+          )
+        }
+        chatStore.appendToMessage(assistantMessageId, delta, sessionId)
+      },
+      onStepStart: (step: AgentStep) => {
+        if (isStale()) return
+        if (thinkingStarted && !thinkingFinished) {
+          thinkingFinished = true
+          chatStore.updateMessage(
+            assistantMessageId,
+            { thinkingFinishedAt: Date.now() },
+            sessionId
+          )
+        }
+        updateSteps((steps) => [...steps, step])
+      },
+      onStepUpdate: (stepId: string, patch: Partial<AgentStep>) => {
+        if (isStale()) return
+        updateSteps((steps) =>
+          steps.map((step) => (step.id === stepId ? { ...step, ...patch } : step))
+        )
+      },
+    }
+  }
+
   async function streamAssistantResponse(
     sessionId: string,
     assistantMessageId: string,
     targetModelId: string,
-    targetProviderId?: ProviderId | null
+    targetProviderId?: ProviderId | null,
+    streamOptions?: { disableTools?: boolean }
   ): Promise<void> {
     // Get provider for the model
     const selectedProviderId = targetProviderId ?? modelProviderId.value
@@ -244,35 +324,69 @@ export function useChat(options: UseChatOptions = {}) {
     // Create abort controller
     const abortController = new AbortController()
     chatStore.startSessionStream(sessionId, abortController)
+    let mcpSession: McpToolSession | undefined
 
     try {
       // Get system prompt
       const systemPrompt = getSystemPrompt(settingsStore.currentSystemPrompt)
 
-      // Stream response
-      const stream = provider.chatStream({
-        model: targetModelId,
-        messages: apiMessages,
-        systemPrompt,
-        temperature: settingsStore.modelParameters.temperature,
-        topP: settingsStore.modelParameters.topP,
-        maxTokens: settingsStore.modelParameters.maxTokens,
-        frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
-        presencePenalty: settingsStore.modelParameters.presencePenalty,
-        reasoningEffort: settingsStore.reasoningEffort,
-        openAIRequestMode: settingsStore.openAIRequestMode,
-        signal: abortController.signal,
-      })
+      if (!streamOptions?.disableTools) {
+        mcpSession = await prepareMcpSession(abortController.signal)
+      }
 
-      for await (const chunk of stream) {
-        // Check if streaming was aborted or superseded by a newer stream for this session
-        if (
-          !chatStore.isSessionStreamActive(sessionId, abortController) ||
-          abortController.signal.aborted
-        ) {
-          break
+      if (
+        mcpSession &&
+        mcpSession.tools.length > 0 &&
+        chatStore.isSessionStreamActive(sessionId, abortController) &&
+        !abortController.signal.aborted
+      ) {
+        const callbacks = createStepCallbacks(sessionId, assistantMessageId, abortController)
+        await runMcpToolChat({
+          provider,
+          sessionId,
+          model: targetModelId,
+          messages: apiMessages,
+          systemPrompt,
+          temperature: settingsStore.modelParameters.temperature,
+          topP: settingsStore.modelParameters.topP,
+          maxTokens: settingsStore.modelParameters.maxTokens,
+          frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+          presencePenalty: settingsStore.modelParameters.presencePenalty,
+          reasoningEffort: settingsStore.reasoningEffort,
+          openAIRequestMode: settingsStore.openAIRequestMode,
+          mcpSession,
+          signal: abortController.signal,
+          ...callbacks,
+        })
+      } else if (
+        chatStore.isSessionStreamActive(sessionId, abortController) &&
+        !abortController.signal.aborted
+      ) {
+        // Stream response without tools
+        const stream = provider.chatStream({
+          model: targetModelId,
+          messages: apiMessages,
+          systemPrompt,
+          temperature: settingsStore.modelParameters.temperature,
+          topP: settingsStore.modelParameters.topP,
+          maxTokens: settingsStore.modelParameters.maxTokens,
+          frequencyPenalty: settingsStore.modelParameters.frequencyPenalty,
+          presencePenalty: settingsStore.modelParameters.presencePenalty,
+          reasoningEffort: settingsStore.reasoningEffort,
+          openAIRequestMode: settingsStore.openAIRequestMode,
+          signal: abortController.signal,
+        })
+
+        for await (const chunk of stream) {
+          // Check if streaming was aborted or superseded by a newer stream for this session
+          if (
+            !chatStore.isSessionStreamActive(sessionId, abortController) ||
+            abortController.signal.aborted
+          ) {
+            break
+          }
+          handleStreamChunk(sessionId, chunk, assistantMessageId)
         }
-        handleStreamChunk(sessionId, chunk, assistantMessageId)
       }
     } catch (err) {
       console.error('[useChat] Stream error:', err)
@@ -289,6 +403,7 @@ export function useChat(options: UseChatOptions = {}) {
         }
       }
     } finally {
+      await mcpSession?.dispose()
       chatStore.finishSessionStream(sessionId, abortController)
 
       const assistantMessage = chatStore
@@ -310,7 +425,8 @@ export function useChat(options: UseChatOptions = {}) {
     content: string,
     images?: string[],
     llmContent?: string,
-    attachments?: ChatAttachment[]
+    attachments?: ChatAttachment[],
+    sendOptions?: { disableTools?: boolean }
   ): Promise<{ sessionId: string; userMessageId: string } | null> {
     if (
       !content.trim() &&
@@ -358,7 +474,13 @@ export function useChat(options: UseChatOptions = {}) {
       targetSessionId
     )
 
-    await streamAssistantResponse(targetSessionId, assistantMessage.id, targetModelId, targetProviderId)
+    await streamAssistantResponse(
+      targetSessionId,
+      assistantMessage.id,
+      targetModelId,
+      targetProviderId,
+      sendOptions
+    )
     return { sessionId: targetSessionId, userMessageId: userMessage.id }
   }
 
@@ -448,18 +570,12 @@ export function useChat(options: UseChatOptions = {}) {
     chatStore.startSessionStream(targetSessionId, abortController)
 
     const driver = createBrowserDriver(agentOptions.driverKind || 'scripting')
-    let thinkingStarted = false
-    let thinkingFinished = false
-
-    const updateSteps = (updater: (steps: AgentStep[]) => AgentStep[]) => {
-      const msg = chatStore
-        .getSession(targetSessionId)
-        ?.messages.find((m) => m.id === assistantMessage.id)
-      const current = msg?.agentSteps ? [...msg.agentSteps] : []
-      chatStore.updateMessage(assistantMessage.id, { agentSteps: updater(current) }, targetSessionId)
-    }
+    const callbacks = createStepCallbacks(targetSessionId, assistantMessage.id, abortController)
+    let mcpSession: McpToolSession | undefined
 
     try {
+      mcpSession = await prepareMcpSession(abortController.signal)
+
       await runBrowserAgent({
         provider,
         driver,
@@ -476,45 +592,9 @@ export function useChat(options: UseChatOptions = {}) {
         reasoningEffort: settingsStore.reasoningEffort,
         openAIRequestMode: settingsStore.openAIRequestMode,
         maxSteps: agentOptions.maxSteps,
+        mcpSession,
         signal: abortController.signal,
-        onThinkingDelta: (delta) => {
-          if (!thinkingStarted) {
-            thinkingStarted = true
-            chatStore.updateMessage(
-              assistantMessage.id,
-              { thinkingStartedAt: Date.now(), thinkingFinishedAt: undefined },
-              targetSessionId
-            )
-          }
-          chatStore.appendThinkingToMessage(assistantMessage.id, delta, targetSessionId)
-        },
-        onTextDelta: (delta) => {
-          if (thinkingStarted && !thinkingFinished) {
-            thinkingFinished = true
-            chatStore.updateMessage(
-              assistantMessage.id,
-              { thinkingFinishedAt: Date.now() },
-              targetSessionId
-            )
-          }
-          chatStore.appendToMessage(assistantMessage.id, delta, targetSessionId)
-        },
-        onStepStart: (step) => {
-          if (thinkingStarted && !thinkingFinished) {
-            thinkingFinished = true
-            chatStore.updateMessage(
-              assistantMessage.id,
-              { thinkingFinishedAt: Date.now() },
-              targetSessionId
-            )
-          }
-          updateSteps((steps) => [...steps, step])
-        },
-        onStepUpdate: (stepId, patch) => {
-          updateSteps((steps) =>
-            steps.map((step) => (step.id === stepId ? { ...step, ...patch } : step))
-          )
-        },
+        ...callbacks,
         onConfirmAction: agentOptions.onConfirmAction
           ? (request) => agentOptions.onConfirmAction!(request, abortController.signal)
           : undefined,
@@ -531,6 +611,7 @@ export function useChat(options: UseChatOptions = {}) {
         }
       }
     } finally {
+      await mcpSession?.dispose()
       chatStore.finishSessionStream(targetSessionId, abortController)
       const finalMsg = chatStore
         .getSession(targetSessionId)

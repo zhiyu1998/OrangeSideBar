@@ -146,6 +146,7 @@
       "toggleTitle": "切换网页操作 Agent 模式（允许模型观察并操作当前标签页）",
       "inputPlaceholder": "描述要在此网页执行的操作...（Enter 开始执行）",
       "stepsTitle": "网页操作步骤（共 {n} 步）",
+      "stepsTitleMixed": "工具调用步骤（共 {n} 步）",
       "confirmTitle": "确认敏感网页操作",
       "confirmHint": "该操作涉及敏感输入或不可逆操作，请确认后继续。",
       "approve": "允许执行",
@@ -164,6 +165,15 @@
         "list_network_requests": "查看网络请求",
         "get_network_request_detail": "查看请求详情"
       }
+    },
+    "mcp": {
+      "selectorTitle": "快速启用/禁用 MCP 工具服务器",
+      "menuTitle": "MCP 工具服务器",
+      "activeSummary": "{servers} 个服务 · {tools} 个工具",
+      "emptyServers": "尚未配置任何 MCP 服务器",
+      "toolCount": "{n} 个已启用工具",
+      "manageServers": "管理 MCP 服务器",
+      "stepsTitle": "MCP 工具调用（共 {n} 步）"
     }
   },
   "share": {
@@ -185,6 +195,7 @@
     "menuProviders": "API 提供商",
     "menuModel": "模型参数",
     "menuPrompts": "系统提示词",
+    "menuMcp": "MCP 服务",
     "menuAbout": "关于",
     "coreSettings": "核心设置",
     "engineReady": "引擎就绪",
@@ -343,6 +354,59 @@
       "autosave": "更改自动保存",
       "activeTrigger": "生效模式",
       "activeTriggerDesc": "下方选中的模式将作为所有新会话的起始角色。"
+    },
+    "mcp": {
+      "title": "MCP 服务器",
+      "description": "接入基于 Streamable HTTP 与 HTTP+SSE 的远程或本地 MCP 服务，为普通对话与网页 Agent 提供外部工具能力（浏览器扩展暂不支持 stdio 本地命令）。",
+      "addServer": "添加服务器",
+      "refreshAll": "刷新全部",
+      "emptyTitle": "尚未配置 MCP 服务器",
+      "emptyDesc": "点击「添加服务器」，通过表单或直接粘贴 .mcp.json 配置接入 HTTP / SSE 协议的 MCP 服务。",
+      "connectedTools": "已连接 · {n} 个工具",
+      "connectionFailed": "连接失败",
+      "cachedToolsCount": "{n} / {total} 个工具可用",
+      "testAndSync": "测试并同步",
+      "editServer": "编辑服务器",
+      "deleteServer": "删除服务器",
+      "toolsListLabel": "工具列表（已启用 {enabled} / {total}）",
+      "dialog": {
+        "addTitle": "新的 MCP 服务器",
+        "editTitle": "编辑 MCP 服务器",
+        "pasteJsonHint": "或直接在此粘贴它的 JSON",
+        "modeForm": "表单",
+        "modeJson": "JSON",
+        "nameLabel": "名称",
+        "namePlaceholder": "例如 github",
+        "nameHint": "字母、数字、- 和 _ —— Agent 用这个名字标识它",
+        "noteLabel": "备注",
+        "notePlaceholder": "例如：文档检索服务，只读",
+        "noteHint": "可选：用任何语言写下它的用途，只保存在本地设置里，不会发送给模型",
+        "transportLabel": "运行方式",
+        "transportCommand": "命令",
+        "stdioDisabledHint": "浏览器扩展无法启动本地进程，暂不支持 stdio 命令模式",
+        "transportHint": "支持 Streamable HTTP（HTTP）与旧版 HTTP+SSE（SSE）；浏览器扩展暂不支持 stdio 命令。",
+        "urlLabel": "URL",
+        "headersLabel": "请求头",
+        "headerKeyPlaceholder": "Header 名称（如 Authorization）",
+        "headerValuePlaceholder": "Header 值（如 Bearer xxx）",
+        "headersHint": "随每次 MCP 请求发送的自定义请求头（例如鉴权 Token）。",
+        "jsonHint": "兼容 Claude Code 的 .mcp.json 格式（支持 mcpServers 批量导入 HTTP/SSE 服务）。",
+        "advanced": "高级",
+        "toolTimeoutLabel": "工具调用超时",
+        "toolTimeoutHint": "单次工具调用等待秒数，留空默认使用 {defaultSec} 秒。",
+        "save": "保存"
+      },
+      "errors": {
+        "invalidName": "名称不能为空，且只能包含字母、数字、- 和 _。",
+        "duplicateName": "已存在名为「{name}」的 MCP 服务器。",
+        "invalidUrl": "请输入有效的 http:// 或 https:// MCP URL。",
+        "invalidTimeout": "工具调用超时必须是大于 0 的整数秒数。",
+        "emptyJson": "请输入或粘贴有效的 MCP JSON 配置。",
+        "invalidJson": "JSON 格式无效，请检查语法。",
+        "invalidJsonDetail": "JSON 解析失败：{detail}",
+        "stdioUnsupported": "检测到 stdio / command 配置，浏览器扩展无法拉起本地进程，请改用 HTTP 或 SSE URL。",
+        "editSingleOnly": "编辑模式一次只能保存 1 个服务器，请只保留单个条目。"
+      }
     }
   },
   "popup": {

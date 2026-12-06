@@ -11,7 +11,7 @@ const MAX_PENDING_SELF_SNAPSHOTS = 50
  */
 const EXCLUDED_KEYS: Record<string, string[]> = {
   chat: ['currentSessionId', 'isStreaming', 'abortController', 'streamingSessions'],
-  settings: ['isLoadingModels'],
+  settings: ['isLoadingModels', 'mcpServerLoading'],
 }
 
 const hydrationPromises = new Map<string, Promise<void>>()

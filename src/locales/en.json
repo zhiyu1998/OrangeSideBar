@@ -146,6 +146,7 @@
       "toggleTitle": "Toggle webpage automation mode (allows the model to inspect and operate the active tab)",
       "inputPlaceholder": "Describe what to do on this page... (Enter to run)",
       "stepsTitle": "Web actions ({n} steps)",
+      "stepsTitleMixed": "Tool actions ({n} steps)",
       "confirmTitle": "Confirm webpage action",
       "confirmHint": "This action may submit sensitive data or trigger an irreversible operation.",
       "approve": "Allow",
@@ -164,6 +165,15 @@
         "list_network_requests": "List network requests",
         "get_network_request_detail": "Inspect network request"
       }
+    },
+    "mcp": {
+      "selectorTitle": "Quickly enable or disable MCP tool servers",
+      "menuTitle": "MCP Servers",
+      "activeSummary": "{servers} servers · {tools} tools",
+      "emptyServers": "No MCP servers configured yet",
+      "toolCount": "{n} enabled tools",
+      "manageServers": "Manage MCP Servers",
+      "stepsTitle": "MCP tool calls ({n} steps)"
     }
   },
   "share": {
@@ -185,6 +195,7 @@
     "menuProviders": "API Providers",
     "menuModel": "Model Parameters",
     "menuPrompts": "System Prompts",
+    "menuMcp": "MCP Servers",
     "menuAbout": "About",
     "coreSettings": "Core Settings",
     "engineReady": "Engine Ready",
@@ -343,6 +354,59 @@
       "autosave": "Changes save automatically",
       "activeTrigger": "Active Trigger",
       "activeTriggerDesc": "The selected mode below will be used as the starting persona for all new chat sessions."
+    },
+    "mcp": {
+      "title": "MCP Servers",
+      "description": "Connect remote or local MCP servers over Streamable HTTP or HTTP+SSE to expose external tools to regular chat and Web Agent mode (stdio commands are not supported in browser extensions).",
+      "addServer": "Add Server",
+      "refreshAll": "Refresh All",
+      "emptyTitle": "No MCP servers configured",
+      "emptyDesc": "Click \"Add Server\" to configure an HTTP or SSE MCP endpoint via the form or by pasting .mcp.json.",
+      "connectedTools": "Connected · {n} tools",
+      "connectionFailed": "Connection failed",
+      "cachedToolsCount": "{n} / {total} tools enabled",
+      "testAndSync": "Test & Sync",
+      "editServer": "Edit server",
+      "deleteServer": "Delete server",
+      "toolsListLabel": "Tools ({enabled} / {total} enabled)",
+      "dialog": {
+        "addTitle": "New MCP Server",
+        "editTitle": "Edit MCP Server",
+        "pasteJsonHint": "Or paste its JSON directly",
+        "modeForm": "Form",
+        "modeJson": "JSON",
+        "nameLabel": "Name",
+        "namePlaceholder": "e.g. github",
+        "nameHint": "Letters, numbers, - and _ — used to identify the server",
+        "noteLabel": "Note",
+        "notePlaceholder": "e.g. Docs search server, read-only",
+        "noteHint": "Optional: local note for your own reference; never sent to any model",
+        "transportLabel": "Transport",
+        "transportCommand": "Command",
+        "stdioDisabledHint": "Browser extensions cannot spawn local processes; stdio command mode is unavailable",
+        "transportHint": "Supports Streamable HTTP (HTTP) and legacy HTTP+SSE (SSE); stdio commands are not supported in browser extensions.",
+        "urlLabel": "URL",
+        "headersLabel": "Headers",
+        "headerKeyPlaceholder": "Header name (e.g. Authorization)",
+        "headerValuePlaceholder": "Header value (e.g. Bearer xxx)",
+        "headersHint": "Custom HTTP headers sent with every MCP request (such as auth tokens).",
+        "jsonHint": "Compatible with Claude Code .mcp.json format (supports batch importing HTTP/SSE servers under mcpServers).",
+        "advanced": "Advanced",
+        "toolTimeoutLabel": "Tool Timeout",
+        "toolTimeoutHint": "Seconds to wait for a single tool call; leave blank for the default ({defaultSec}s).",
+        "save": "Save"
+      },
+      "errors": {
+        "invalidName": "Name is required and may only contain letters, numbers, - and _.",
+        "duplicateName": "An MCP server named \"{name}\" already exists.",
+        "invalidUrl": "Please enter a valid http:// or https:// MCP URL.",
+        "invalidTimeout": "Tool timeout must be a positive number of seconds.",
+        "emptyJson": "Please enter or paste a valid MCP JSON configuration.",
+        "invalidJson": "Invalid JSON syntax.",
+        "invalidJsonDetail": "Failed to parse JSON: {detail}",
+        "stdioUnsupported": "Detected a stdio / command configuration. Browser extensions cannot spawn local processes; please use an HTTP or SSE URL instead.",
+        "editSingleOnly": "Edit mode can only save one server at a time."
+      }
     }
   },
   "popup": {

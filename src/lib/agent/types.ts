@@ -1,5 +1,6 @@
 import type { BaseLLMProvider } from '@/lib/llm/base'
 import type { ChatMessage } from '@/lib/llm/types'
+import type { McpToolSession } from '@/lib/mcp/manager'
 import type { OpenAIRequestMode, ReasoningEffort } from '@/types/provider'
 import type { AgentStep } from '@/types/chat'
 
@@ -107,6 +108,7 @@ export interface AgentRunOptions {
   reasoningEffort?: ReasoningEffort
   openAIRequestMode?: OpenAIRequestMode
   maxSteps?: number
+  mcpSession?: McpToolSession
   signal: AbortSignal
   onThinkingDelta?: (delta: string) => void
   onTextDelta?: (delta: string) => void
@@ -114,4 +116,26 @@ export interface AgentRunOptions {
   onStepUpdate?: (stepId: string, patch: Partial<AgentStep>) => void
   onConfirmAction?: (request: AgentConfirmRequest) => Promise<boolean>
   onTabChanged?: (newTabId: number) => void
+}
+
+export interface McpChatRunOptions {
+  provider: BaseLLMProvider
+  sessionId: string
+  model: string
+  messages: ChatMessage[]
+  systemPrompt?: string
+  temperature?: number
+  topP?: number
+  maxTokens?: number
+  frequencyPenalty?: number
+  presencePenalty?: number
+  reasoningEffort?: ReasoningEffort
+  openAIRequestMode?: OpenAIRequestMode
+  maxSteps?: number
+  mcpSession: McpToolSession
+  signal: AbortSignal
+  onThinkingDelta?: (delta: string) => void
+  onTextDelta?: (delta: string) => void
+  onStepStart?: (step: AgentStep) => void
+  onStepUpdate?: (stepId: string, patch: Partial<AgentStep>) => void
 }

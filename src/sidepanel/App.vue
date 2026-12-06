@@ -215,7 +215,7 @@ async function handleSummary() {
     const displayContent = isLinuxDoThread
       ? t('sidepanel.summaryLinuxDoDisplay', { n: truncatedContent.length.toLocaleString() })
       : t('sidepanel.summaryWebDisplay', { n: truncatedContent.length.toLocaleString() })
-    sendMessage(displayContent, undefined, llmContent)
+    sendMessage(displayContent, undefined, llmContent, undefined, { disableTools: true })
   } else {
     showActionNotice('error', t('sidepanel.extractPageFailed', { detail: extractFailedDetail() }))
   }
@@ -239,7 +239,7 @@ async function handleTranslate() {
       : normalizedContent
     const llmContent = `请将以下内容翻译成中文：\n\n${truncatedContent}`
     const displayContent = t('sidepanel.translateDisplay', { n: truncatedContent.length.toLocaleString() })
-    sendMessage(displayContent, undefined, llmContent)
+    sendMessage(displayContent, undefined, llmContent, undefined, { disableTools: true })
   } else {
     showActionNotice('error', t('sidepanel.extractPageFailed', { detail: extractFailedDetail() }))
   }
@@ -257,7 +257,7 @@ async function handlePdf() {
       : normalizedContent
     const llmContent = `请帮我分析以下 PDF 文档内容：\n\n${truncatedContent}`
     const displayContent = t('sidepanel.pdfDisplay', { n: truncatedContent.length.toLocaleString() })
-    sendMessage(displayContent, undefined, llmContent)
+    sendMessage(displayContent, undefined, llmContent, undefined, { disableTools: true })
   } else {
     const detail = contentError.value
       ? t('sidepanel.failedReason', { error: contentError.value })
@@ -291,7 +291,7 @@ async function handleSubtitles() {
       platform: platformName,
       n: truncatedSubtitles.length.toLocaleString(),
     })
-    sendMessage(displayContent, undefined, llmContent)
+    sendMessage(displayContent, undefined, llmContent, undefined, { disableTools: true })
   } else {
     const detail = contentError.value
       ? t('sidepanel.failedReason', { error: contentError.value })

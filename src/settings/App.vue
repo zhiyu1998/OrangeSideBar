@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watchEffect } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watchEffect } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
@@ -7,12 +7,14 @@ import {
   Cpu,
   MessageSquare,
   BarChart3,
+  Plug,
   Info,
 } from 'lucide-vue-next'
 import GeneralSettings from '@/components/settings/GeneralSettings.vue'
 import ProviderSettings from '@/components/settings/ProviderSettings.vue'
 import ModelConfig from '@/components/settings/ModelConfig.vue'
 import PromptEditor from '@/components/settings/PromptEditor.vue'
+import McpSettings from '@/components/settings/McpSettings.vue'
 import AboutSettings from '@/components/settings/AboutSettings.vue'
 import InteractiveGridPattern from '@/components/inspira/ui/InteractiveGridPattern.vue'
 import { getVersionInfo } from '@/lib/version'
@@ -33,8 +35,25 @@ const menuItems = [
   { id: 'providers', labelKey: 'settings.menuProviders', icon: Cpu },
   { id: 'model', labelKey: 'settings.menuModel', icon: BarChart3 },
   { id: 'prompts', labelKey: 'settings.menuPrompts', icon: MessageSquare },
+  { id: 'mcp', labelKey: 'settings.menuMcp', icon: Plug },
   { id: 'about', labelKey: 'settings.menuAbout', icon: Info },
 ]
+
+function resolveTabFromLocation(): string | null {
+  const validTabs = new Set(menuItems.map((item) => item.id))
+  const hashTab = window.location.hash.replace(/^#/, '').trim()
+  if (hashTab && validTabs.has(hashTab)) return hashTab
+  const searchTab = new URLSearchParams(window.location.search).get('tab')?.trim()
+  if (searchTab && validTabs.has(searchTab)) return searchTab
+  return null
+}
+
+function handleHashChange() {
+  const target = resolveTabFromLocation()
+  if (target) {
+    activeTab.value = target
+  }
+}
 
 const activeMenuLabel = computed(() => {
   return menuItems.find((item) => item.id === activeTab.value)?.labelKey ?? activeTab.value
@@ -46,11 +65,17 @@ watchEffect(() => {
 })
 
 onMounted(async () => {
+  handleHashChange()
+  window.addEventListener('hashchange', handleHashChange)
   settingsStore.applyTheme()
   const versionInfo = await getVersionInfo()
   currentVersion.value = versionInfo.current
   latestVersion.value = versionInfo.latest
   updateAvailable.value = versionInfo.updateAvailable
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', handleHashChange)
 })
 </script>
 
@@ -125,6 +150,7 @@ onMounted(async () => {
               <ProviderSettings v-if="activeTab === 'providers'" />
               <ModelConfig v-if="activeTab === 'model'" />
               <PromptEditor v-if="activeTab === 'prompts'" />
+              <McpSettings v-if="activeTab === 'mcp'" />
               <AboutSettings v-if="activeTab === 'about'" />
             </div>
           </transition>
